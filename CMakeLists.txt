@@ -29,12 +29,6 @@ set(LIBRARIES "precice::precice")
 #-------------------------------------------------------------------------------
 # Add Boost
 #-------------------------------------------------------------------------------
-if (DEFINED BOOST_DIR)
-  set(BOOST_ROOT ${BOOST_DIR})
-else()
-  set(BOOST_ROOT "/usr/local")
-endif()
-set(Boost_NO_SYSTEM_PATH ON)
 find_package(Boost REQUIRED COMPONENTS json)
 message(STATUS "Found Boost config in: ${Boost_DIR} (version ${Boost_VERSION})")
 list(APPEND LIBRARIES ${Boost_LIBRARIES} "Boost::headers")
