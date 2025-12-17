@@ -18,12 +18,7 @@
 #ifndef RBD_STATE_HPP
 #define RBD_STATE_HPP
 
-#include <json/json.h>
-#include <iostream>
-
-#include "vector.hpp"
-#include "matrix.hpp"
-
+#include "linalg.hpp"
 
 Matrix GetRotation(const Vector &rad);
 Vector GetRotation(const Matrix &R);
@@ -51,7 +46,7 @@ public:
    void CheckRotation(double tol = 1e-12) const;
    bool Equal(const State &org, double tol = 1e-12) const;
    bool Read(std::string fileName, std::string rbName);
-   void Read(Json::Value &data);
+   void Read(JsonValue &data);
    void PrettyPrint(std::ostream &out = std::cout) const;
    void PrintJson(std::ostream &out = std::cout) const;
    void PrintHeader(std::ostream &out) const;

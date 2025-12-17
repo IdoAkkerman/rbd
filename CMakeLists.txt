@@ -14,7 +14,7 @@ endif ()
 #-------------------------------------------------------------------------------
 # Defaults
 #-------------------------------------------------------------------------------
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 #-------------------------------------------------------------------------------
@@ -24,18 +24,20 @@ find_package(precice REQUIRED
              HINTS "${PRECICE_DIR}" "${PRECICE_DIR}/lib/cmake/precice")
 list(APPEND ${LIBRARIES} "precice::precice")
 message(STATUS "Found precice config in: ${precice_DIR} (version ${precice_VERSION})")
-
-get_target_property(PRECICE_INC_PATH  "precice::precice" INTERFACE_INCLUDE_DIRECTORIES)
-include_directories(${PRECICE_INC_PATH})
 set(LIBRARIES "precice::precice")
 
 #-------------------------------------------------------------------------------
-# Add Json
+# Add Boost
 #-------------------------------------------------------------------------------
-find_package(jsoncpp REQUIRED)
-get_target_property(JSON_INC_PATH jsoncpp_lib INTERFACE_INCLUDE_DIRECTORIES)
-include_directories(${JSON_INC_PATH})
-list(APPEND LIBRARIES "jsoncpp_lib")
+if (DEFINED BOOST_DIR)
+  set(BOOST_ROOT ${BOOST_DIR})
+else()
+  set(BOOST_ROOT "/usr/local")
+endif()
+set(Boost_NO_SYSTEM_PATH ON)
+find_package(Boost REQUIRED COMPONENTS json)
+message(STATUS "Found Boost config in: ${Boost_DIR} (version ${Boost_VERSION})")
+list(APPEND LIBRARIES ${Boost_LIBRARIES} "Boost::headers")
 
 #-------------------------------------------------------------------------------
 # Build executable

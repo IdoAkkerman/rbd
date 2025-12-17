@@ -20,18 +20,23 @@
 #include <fstream>
 #include <string>
 #include "precice/precice.hpp"
-#include <json/json.h>
 #include <assert.h>
 
-#include "vector.hpp"
-#include "matrix.hpp"
 #include "state.hpp"
 #include "rigid-body.hpp"
 
 using namespace precice;
 
-Vector computeDisplacements() {Vector disp; return disp;};
-Vector computeVelocities() {Vector vel; return vel;};
+::precice::span<double> to_span(Vector &v)
+{
+   return {&v[0], v.size()};
+}
+
+::precice::span<double> to_span(Matrix &m)
+{
+   Vector tmp = to_Vector(m);
+   return to_span(tmp);
+}
 
 //=========================================================
 // The main program
@@ -86,10 +91,12 @@ int main(int argc, char **argv)
    const int forceDim = participant.getDataDimensions(meshName, "Forces");
    const int momDim = participant.getDataDimensions(meshName, "Moments");
    const int displDim = participant.getDataDimensions(meshName, "Displacements");
+   const int rotDim = participant.getDataDimensions(meshName, "Rotations");
    const int velDim = participant.getDataDimensions(meshName, "Velocities");
+   const int angVelDim = participant.getDataDimensions(meshName, "AngularVelocities");
 
-   std::vector<double> forces(vertexSize*dimensions);
-   std::vector<double> moments(vertexSize*rdim);
+   Vector forces(vertexSize*dimensions);
+   Vector moments(vertexSize*rdim);
 
    // Main timestepping/iteration loop
    while (participant.isCouplingOngoing())
@@ -102,19 +109,30 @@ int main(int argc, char **argv)
       double solverDt = rb.GetTimeStep();
       double dt = std::min(preciceDt, solverDt);
 
-      participant.readData(meshName, "Forces", vertexIDs, dt, forces);
-      participant.readData(meshName, "Moments", vertexIDs, dt, moments);
+      participant.readData(meshName, "Forces", vertexIDs, dt, to_span(forces));
+      participant.readData(meshName, "Moments", vertexIDs, dt, to_span(moments));
 
       rb.ComputeMotion(dt, forces, moments);
 
       if (displDim != -1)
       {
-         participant.writeData(meshName, "Displacements", vertexIDs,
-                               computeDisplacements());
+          participant.writeData(meshName, "Displacements", vertexIDs,
+                                to_span(rb.GetNewState().x));
+      }
+      if (rotDim != -1)
+      {
+          participant.writeData(meshName, "Rotations", vertexIDs,
+                                to_span(rb.GetNewState().R));
       }
       if (velDim != -1)
       {
-         participant.writeData(meshName, "Velocities", vertexIDs, computeVelocities());
+          participant.writeData(meshName, "Velocities", vertexIDs,
+                                to_span(rb.GetNewState().v));
+      }
+      if (angVelDim != -1)
+      {
+          participant.writeData(meshName, "AngularVelocities", vertexIDs, 
+                                to_span(rb.GetNewState().w));
       }
 
       participant.advance(dt);

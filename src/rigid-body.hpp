@@ -21,10 +21,8 @@
 #include <assert.h>
 #include <iostream>
 #include <cmath>
-#include <json/json.h>
+#include <boost/json.hpp>
 
-#include "vector.hpp"
-#include "matrix.hpp"
 #include "state.hpp"
 
 //=========================================================
@@ -54,13 +52,13 @@ private:
    State state_old, state_new;
 
    // Defacto contructor
-   void Construct(Json::Value &data);
+   void Construct(JsonValue &data);
 
 public:
    // Contructors
    RigidBody(std::string fileName, std::string rbName);
    RigidBody(std::string fileName);
-   RigidBody(Json::Value &data);
+   RigidBody(JsonValue &data);
 
    // Info
    int GetDimension() {return dim;};

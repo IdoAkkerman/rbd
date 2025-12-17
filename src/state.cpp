@@ -19,7 +19,6 @@
 #include <assert.h>
 #include <cmath>
 #include <fstream>
-#include <json/json.h>
 
 #include "state.hpp"
 
@@ -34,35 +33,35 @@ Matrix GetRotation(const Vector &rad)
    if (rad.size() == 1)
    {
       Resize(2,R);
-      R[0][0] = cos(rad[0]);
-      R[0][1] = -sin(rad[0]);
-      R[1][0] = -R[0][1];
-      R[1][1] = R[0][0];
+      R(0,0) = cos(rad[0]);
+      R(0,1) = -sin(rad[0]);
+      R(1,0) = -R(0,1);
+      R(1,1) = R(0,0);
    }
    else if (rad.size() == 3)
    {
       Matrix Zgamma, Ybeta, Xalpha;
 
       Resize(3, Xalpha);
-      Xalpha[0][0] = 1.0;
-      Xalpha[1][1] = cos(rad[0]);
-      Xalpha[1][2] = -sin(rad[0]);
-      Xalpha[2][1] = -Xalpha[1][2];
-      Xalpha[2][2] = Xalpha[1][1];
+      Xalpha(0,0) = 1.0;
+      Xalpha(1,1) = cos(rad[0]);
+      Xalpha(1,2) = -sin(rad[0]);
+      Xalpha(2,1) = -Xalpha(1,2);
+      Xalpha(2,2) = Xalpha(1,1);
 
       Resize(3, Ybeta );
-      Ybeta[0][0] = cos(rad[1]);
-      Ybeta[0][2] = sin(rad[1]);  // Flipped!!
-      Ybeta[1][1] = 1.0;
-      Ybeta[2][0] = -Ybeta[0][2];
-      Ybeta[2][2] = Ybeta[0][0];
+      Ybeta(0,0) = cos(rad[1]);
+      Ybeta(0,2) = sin(rad[1]);  // Flipped!!
+      Ybeta(1,1) = 1.0;
+      Ybeta(2,0) = -Ybeta(0,2);
+      Ybeta(2,2) = Ybeta(0,0);
 
       Resize(3, Zgamma);
-      Zgamma[0][0] = cos(rad[2]);
-      Zgamma[0][1] = -sin(rad[2]);
-      Zgamma[1][0] = -Zgamma[0][1];
-      Zgamma[1][1] = Zgamma[0][0];
-      Zgamma[2][2] = 1.0;
+      Zgamma(0,0) = cos(rad[2]);
+      Zgamma(0,1) = -sin(rad[2]);
+      Zgamma(1,0) = -Zgamma(0,1);
+      Zgamma(1,1) = Zgamma(0,0);
+      Zgamma(2,2) = 1.0;
 
       R = Xalpha*Ybeta*Zgamma;
    }
@@ -76,17 +75,17 @@ Matrix GetRotation(const Vector &rad)
 
 Vector GetRotation(const Matrix &R)
 {
-   int dim = R.size();
+   int dim = R.size1();
    Vector theta((dim*(dim-1))/2);
-   if (R.size() == 2)
+   if (dim == 2)
    {
-      theta[0] = atan(-R[1][0]/R[1][1]);
+      theta[0] = atan(-R(1,0)/R(1,1));
    }
-   else if (R.size()== 3)
+   else if (dim == 3)
    {
-      theta[0] = atan2(-R[1][2],R[2][2]);
-      theta[1] = asin(R[0][2]);
-      theta[2] = atan2(-R[0][1],R[0][0]);
+      theta[0] = atan2(-R(1,2),R(2,2));
+      theta[1] = asin(R(0,2));
+      theta[2] = atan2(-R(0,1),R(0,0));
       if (fabs(theta[1]) > 1.5) { std::cout<<" "<<std::endl; }
    }
    else
@@ -127,17 +126,13 @@ void State::Initialize(int dim_)
    Resize(dim, v);
    Resize(rdim, w);
    Resize(rdim, theta);
-   Resize(dim, R);
-   for (int i = 0; Vector &vec: R)
-   {
-      vec[i++] = 1.0;
-   }
+   Identity(dim, R);
    Resize(dim, I);
 }
 
 void State::SetInertiaTensor(Matrix &I0)
 {
-   assert(I0.size() == rdim);
+   assert(I0.size1() == rdim);
 
    if (dim == 2)
    {
@@ -145,7 +140,7 @@ void State::SetInertiaTensor(Matrix &I0)
    }
    else if (dim == 3)
    {
-      I = R*I0*Transpose(R);
+      I = R*I0*trans(R);
    }
    else
    {
@@ -156,21 +151,20 @@ void State::SetInertiaTensor(Matrix &I0)
 void State::CheckRotation(double tol) const
 {
    // Check rotation matrix
-   Matrix id = R*Transpose(R);
-
-   for (int i = 0; Vector &vec: id)
+   Matrix id = R*trans(R);
+   for (int i = 0; id.size1(); i++)
    {
-      vec[i++] -= 1.0;
+      id(i,i) -= 1.0;
    }
-   double norm = Norm(id);
-   if (norm > tol)
+   double Norm = FNorm(id);
+   if (Norm > tol)
    {
-      std::cout<<" Norm = " << norm<<std::endl;
+      std::cout<<" Norm = " << Norm<<std::endl;
       std::cout<<" R = "; PrintMatrix(std::cout, R);
-      Matrix id = R*Transpose(R);
+      Matrix id = R*trans(R);
       std::cout<<" R*R^t = "; PrintMatrix(std::cout, id);
    }
-   assert(norm < tol);
+   assert(Norm < tol);
 }
 
 bool State::Equal(const State &org, double tol) const
@@ -188,7 +182,7 @@ bool State::Equal(const State &org, double tol) const
                 (Norm(dx) < tol) &&
                 (Norm(dv) < tol) &&
                 (Norm(dtheta) < tol) &&
-                (Norm(dR) < tol) &&
+                (FNorm(dR) < tol) &&
                 (Norm(dw) < tol);
 
    if (!check)
@@ -212,35 +206,36 @@ bool State::Read(std::string fileName, std::string stateName)
       std::cout<<"File "<<fileName<<" could not be opened!\n";
       return false;
    }
-   Json::Value data;
-   file >> data;
-   if (!data.isMember(stateName))
+
+   std::string  input(std::istreambuf_iterator<char>(file), {});
+   JsonValue data = boost::json::parse(input);
+   if (!data.as_object().if_contains(stateName))
    {
       std::cout<<"Could not find "<<stateName<<" in file "<<fileName<<"\n";
       return false;
-   }
-   Read(data[stateName]);
+   } 
+   Read(data.at(stateName));
    return true;
 }
 
-void State::Read(Json::Value &data)
+void State::Read(JsonValue &data)
 {
    // Read state data -- zero if not defined
-   t = data["t"].asDouble();
+   t = data.at("t").as_double();
 
    // Displacement
-   json2vector(data, "x", x);
+   ReadJson(data, "x", x);
 
    // Velocity
-   json2vector(data, "v", v);
+   ReadJson(data, "v", v);
 
    // Angular Velocity
-   json2vector(data, "w", w);
+   ReadJson(data, "w", w);
 
    // Rotation matrix
-   if (data.isMember("angles_deg"))
+   if (data.as_object().if_contains("angles_deg"))
    {
-      json2vector(data["angles_deg"], theta);
+      ReadJson(data,"angles_deg",theta);
       assert(theta.size() == rdim);
       for (double &d: theta)
       {
@@ -249,30 +244,26 @@ void State::Read(Json::Value &data)
 
       R = GetRotation(theta);
    }
-   else if (data.isMember("radians"))
+   else if (data.as_object().if_contains("radians"))
    {
-      json2vector(data["radians"], theta);
+      ReadJson(data,"radians", theta);
       assert(theta.size()  == rdim);
       R = GetRotation(theta);
    }
-   else if (data.isMember("R"))
+   else if (data.as_object().if_contains("R"))
    {
-      json2matrix(data["R"], R);
-      assert(R.size() == dim);
+      ReadJson(data,"R", R);
+      assert(R.size1() == dim);
       theta = GetRotation(R);
    }
    else
    {
       Resize(dim, theta);
-      Resize(dim, R);
-      for (int i = 0; Vector &vec: R)
-      {
-         vec[i++] = 1.0;
-      }
+      Identity(dim, R);
    }
 
    // Rotation angles
-   json2vector(data, "theta", theta);
+   ReadJson(data, "theta", theta);
 };
 
 void State::PrettyPrint(std::ostream &out) const
@@ -288,47 +279,49 @@ void State::PrettyPrint(std::ostream &out) const
 
 void State::PrintJson(std::ostream &out) const
 {
-   Json::Value j(Json::objectValue);
-   j["t"] = t;
+   JsonValue jv;
+  /* TBD  jv["t"] = t;
 
    //  Json::json j;// = x;
 
-   j["x"] = to_json(x);
-   j["v"] = to_json(v);
+   jv["x"] = to_json(x);
+   jv["v"] = to_json(v);
 
-   j["theta"] = to_json(theta);
-   j["R"] = to_json(R);
-   j["w"] = to_json(w);
+   jv["theta"] = to_json(theta);
+   jv["R"] = to_json(R);
+   jv["w"] = to_json(w);*/
 
-   out<<j<<std::endl;
+   out<<jv<<std::endl;
 }
 
 void State::PrintHeader( std::ostream &out) const
 {
    int ii = 0;
    out<<"#"<<ii++<<":t "<<ii++<<":dt ";
-   for (int i = 0; const double &d: x) { out<<ii++<<":x_"<<i++<<" "; }
-   for (int i = 0; const double &d: v) { out<<ii++<<":v_"<<i++<<" "; }
+   for (int i = 0; i < dim; i++)  { out<<ii++<<":x_"<<i<<" "; }
+   for (int i = 0; i < dim; i++)  { out<<ii++<<":v_"<<i<<" "; }
 
-   for (int i = 0; const double &d: theta) { out<<ii++<<":theta_"<<i++<<" "; }
-   for (int i = 0; const Vector &vec: R)
+   for (int i = 0; i < rdim; i++)  { out<<ii++<<":theta_"<<i<<" "; }
+   for (int i = 0; i < dim; i++)
    {
-      for (int j = 0; const double &d: vec) { out<<ii++<<":R"<<i<<j++<<" "; }
+      for (int j = 0; j < dim; j++) { out<<ii++<<":R_"<<i<<j<<" "; }
    }
-   for (int i = 0; const double &d: w) { out<<ii++<<":w_"<<i++<<" "; }
+   for (int i = 0; i < rdim; i++)   { out<<ii++<<":w_"<<i<<" "; }
    out<<std::endl;
 }
 
 void State::Print(double dt, std::ostream &out) const
 {
    out<<t<<" "<<dt;
-   for (const double &d: x) { out<<" "<<d; }
-   for (const double &d: v) { out<<" "<<d; }
+   for (int i = 0; i < dim; i++) { out<<" "<<x[i]; }
+   for (int i = 0; i < dim; i++) { out<<" "<<v[i]; }
 
-   for (const double &d: theta) { out<<" "<<d; }
-   for (const Vector &vec: R)
-      for (const double &d: vec) { out<<" "<<d; }
-   for (const double &d: w) { out<<" "<<d; }
+   for (int i = 0; i < rdim; i++)  { out<<" "<<theta[i]; }
+   for (int i = 0; i < dim; i++)
+   {
+      for (int j = 0; j < dim; j++) { out<<" "<<R(i,j); }
+   }
+   for (int i = 0; i < rdim; i++)  { out<<" "<<w[i]; }
    out<<std::endl;
 }
 

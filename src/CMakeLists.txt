@@ -2,14 +2,12 @@
 # This file is part of the RBD application
 #-------------------------------------------------------------------------------
 set(SOURCES
-   vector.cpp
-   matrix.cpp
+   linalg.cpp
    state.cpp
    rigid-body.cpp)
 
 set(HEADERS
-   vector.hpp
-   matrix.hpp
+   linalg.hpp
    state.hpp
    rigid-body.hpp)
 

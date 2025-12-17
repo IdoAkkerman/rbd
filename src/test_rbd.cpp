@@ -20,11 +20,8 @@
 #include <fstream>
 #include <string>
 #include "precice/precice.hpp"
-#include <json/json.h>
 #include <assert.h>
 
-#include "vector.hpp"
-#include "matrix.hpp"
 #include "state.hpp"
 #include "rigid-body.hpp"
 
