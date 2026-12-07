@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 #include <string>
 
 #include "rigid-body.hpp"
@@ -49,7 +50,11 @@ void Run(RigidBody &rb, const Vector &F, const Vector &M, double dt, double t_en
    const int n = static_cast<int>(std::lround(t_end/dt));
    for (int i = 0; i < n; i++)
    {
-      rb.ComputeMotion(dt, F, M);
+      if (!rb.ComputeMotion(dt, F, M).converged)
+      {
+         std::printf("FAIL rotation iteration not converged at t = %g\n", rb.GetOldState().t);
+         failures++;
+      }
       rb.EndTimeStep();
    }
 }
@@ -225,14 +230,58 @@ void InputAngles()
       State s(3);
       s.Read(Json{{"angles_deg", {60, 10, 10}}});
       Vector a(3); a << 60, 10, 10;
-      a *= M_PI/180;
+      a *= EIGEN_PI/180;
       CheckClose("3D angles_deg: |GetRotation(R) - a|", (GetRotation(s.R) - a).norm(), 0.0, 1e-14);
+   }
+   {
+      // 90 degrees pitch, with R(2,0) = -sin(pitch) rounded to just below -1
+      Vector a(3); a << 0.3, EIGEN_PI/2, 0.2;
+      Matrix R = GetRotation(a);
+      R(2,0) = -std::nextafter(1.0, 2.0);
+      const Vector b = GetRotation(R);
+      Check("3D GetRotation(R) at 90 deg pitch: finite", b.allFinite(), b[1], EIGEN_PI/2);
+      CheckClose("3D GetRotation(R) at 90 deg pitch: pitch = pi/2", b[1], EIGEN_PI/2, 1e-14);
    }
    {
       State s(2);
       s.Read(Json::object());
       Check("2D no rotation given: theta has 1 component", s.theta.size() == 1, s.theta.size(), 1);
    }
+}
+
+//---------------------------------------------------------
+// Angle convention (3D): [roll, pitch, yaw], R = Rz(yaw) Ry(pitch)
+// Rx(roll), body -> world, active rotations (aerospace / maritime)
+//---------------------------------------------------------
+void AngleConvention()
+{
+   const double roll = 0.3, pitch = -0.2, yaw = 1.1;
+   const double c1 = std::cos(roll),  s1 = std::sin(roll);
+   const double c2 = std::cos(pitch), s2 = std::sin(pitch);
+   const double c3 = std::cos(yaw),   s3 = std::sin(yaw);
+   Matrix Rx(3, 3), Ry(3, 3), Rz(3, 3);
+   Rx << 1, 0, 0,     0, c1, -s1,   0, s1, c1;
+   Ry << c2, 0, s2,   0, 1, 0,     -s2, 0, c2;
+   Rz << c3, -s3, 0,  s3, c3, 0,    0, 0, 1;
+   Vector a(3); a << roll, pitch, yaw;
+   CheckClose("3D angles: R = Rz(yaw) Ry(pitch) Rx(roll)",
+              (GetRotation(a) - Rz*Ry*Rx).norm(), 0.0, 1e-15);
+
+   // Heading 90 degrees and 10 degrees roll: the ship heels about its own
+   // longitudinal axis (bow stays horizontal), it does not pitch
+   a << 10*EIGEN_PI/180, 0, EIGEN_PI/2;
+   const Matrix R = GetRotation(a);
+   const Vector bow  = R*Eigen::Vector3d::UnitX();
+   const Vector side = R*Eigen::Vector3d::UnitY();
+   CheckClose("3D heading 90, roll 10: bow along world y",   bow[1], 1.0, 1e-15);
+   CheckClose("3D heading 90, roll 10: bow horizontal",      bow[2], 0.0, 1e-15);
+   CheckClose("3D heading 90, roll 10: side axis heeled 10", side[2], std::sin(10*EIGEN_PI/180), 1e-15);
+
+   // Positive pitch turns the x-axis (bow) towards -z: bow down with z up,
+   // bow up with z down (North-East-Down)
+   a << 0, 0.1, 0;
+   CheckClose("3D positive pitch: x-axis towards -z",
+              (GetRotation(a)*Eigen::Vector3d::UnitX())[2], -std::sin(0.1), 1e-15);
 }
 
 //---------------------------------------------------------
@@ -387,7 +436,7 @@ double SpinDecay(const Json &damping)
    Json j = Body(3);
    j["mass"] = 1.0;
    for (const auto &item: damping.items()) { j[item.key()] = item.value(); }
-   j["initial_condition"] = {{"w", {2.0, 0.0, 0.0}}, {"radians", {0.0, 0.0, M_PI/2}}};
+   j["initial_condition"] = {{"w", {2.0, 0.0, 0.0}}, {"radians", {0.0, 0.0, EIGEN_PI/2}}};
    RigidBody rb(j);
    Run(rb, Vector::Zero(3), Vector::Zero(3), 0.01, 1.0);
    const Vector &w = rb.GetOldState().w;
@@ -496,13 +545,132 @@ void Convergence()
    j["initial_condition"] = {{"w", {0.1, 2.0, 0.1}}};
 
    RigidBody rb(j);
-   const bool ok = rb.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3));
-   Check("3D rotation iteration converges", ok && rb.GetIterationCount() < 20,
-         rb.GetIterationCount(), 20);
+   const StepInfo info = rb.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3));
+   Check("3D rotation iteration converges", info.converged && info.iterations < 20,
+         info.iterations, 20);
+   Check("3D rotation iteration: reported change below tolerance",
+         info.change < 1e-12, info.change, 1e-12);
 
    RigidBody rb1(j);
-   const bool ok1 = rb1.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3), 1);
-   Check("3D rotation iteration, iter_max = 1: reports failure", !ok1, ok1, 0);
+   const StepInfo info1 = rb1.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3), 1);
+   Check("3D rotation iteration, iter_max = 1: reports failure", !info1.converged,
+         info1.converged, 0);
+
+   // A too large step (|w| dt = 4.9 rad) does not converge; half of it
+   // does. This is what the adapter relies on when it halves the step.
+   Json big = j;
+   big["theta_max"] = 100.0;
+   big["initial_condition"] = {{"w", {0.5, 3.0, 0.5}}};
+   RigidBody rb2(big);
+   const StepInfo full = rb2.ComputeMotion(1.6, Vector::Zero(3), Vector::Zero(3));
+   const StepInfo half = rb2.ComputeMotion(0.8, Vector::Zero(3), Vector::Zero(3));
+   Check("3D too large step: not converged", !full.converged, full.change, 0);
+   Check("3D too large step, halved: converged", half.converged, half.change, 1e-12);
+}
+
+//---------------------------------------------------------
+// Adaptive time step: dt = min(dt, theta_max/|w|), so a step
+// rotates the body by at most theta_max
+//---------------------------------------------------------
+void TimeStep()
+{
+   Json j = Body(3);
+   j["dt"] = 1.0;
+   j["theta_max"] = 0.1;
+   {
+      RigidBody rb(j);
+      CheckClose("time step, w = 0: dt", rb.GetTimeStep(), 1.0, 0);
+   }
+   j["initial_condition"] = {{"w", {0.0, 0.0, 2.0}}};
+   RigidBody rb(j);
+   const double dt = rb.GetTimeStep();
+   CheckClose("time step, |w| = 2: theta_max/|w|", dt, 0.05, 1e-15);
+
+   const Matrix R0 = rb.GetOldState().R;
+   rb.ComputeMotion(dt, Vector::Zero(3), Vector::Zero(3));
+   const double angle = RotationVector(R0.transpose()*rb.GetNewState().R).norm();
+   Check("time step: rotation per step <= theta_max", angle <= 0.1, angle, 0.1);
+}
+
+//---------------------------------------------------------
+// Checkpointing: reload restores the saved state exactly, and
+// repeating the steps gives exactly the same result
+//---------------------------------------------------------
+void Checkpoint()
+{
+   Json j = Body(3);
+   j["I0"] = Matrix(Eigen::Vector3d(1, 2, 3).asDiagonal());
+   j["initial_condition"] = {{"w", {0.1, 2.0, 0.1}}};
+   RigidBody rb(j);
+   Vector F(3), M(3);
+   F << 1, 2, 3;
+   M << 0.3, -0.2, 0.1;
+
+   Run(rb, F, M, 0.05, 0.5);               // Some history
+   rb.SaveOldState();
+   const State saved = rb.GetOldState();
+   Run(rb, F, M, 0.05, 0.25);
+   const State first = rb.GetOldState();
+
+   rb.ReloadOldState();
+   CheckClose("checkpoint: reload restores t",  rb.GetOldState().t - saved.t, 0, 0);
+   CheckClose("checkpoint: reload restores R",  (rb.GetOldState().R - saved.R).norm(), 0, 0);
+   CheckClose("checkpoint: reload restores w",  (rb.GetOldState().w - saved.w).norm(), 0, 0);
+
+   Run(rb, F, M, 0.05, 0.25);
+   const State &second = rb.GetOldState();
+   CheckClose("checkpoint: repeated steps, same x", (second.x - first.x).norm(), 0, 0);
+   CheckClose("checkpoint: repeated steps, same R", (second.R - first.R).norm(), 0, 0);
+   CheckClose("checkpoint: repeated steps, same w", (second.w - first.w).norm(), 0, 0);
+}
+
+//---------------------------------------------------------
+// Initial time, and the round trip PrintJson -> Read
+//---------------------------------------------------------
+void StateIO()
+{
+   Json j = Body(3);
+   j["initial_condition"] = {{"t", 5.0}, {"w", {0.3, -0.2, 1.0}}, {"radians", {0.1, 0.2, 0.3}}};
+   RigidBody rb(j);
+   CheckClose("initial_condition t: start time", rb.GetOldState().t, 5.0, 0);
+   Run(rb, Vector::Constant(3, 1.0), Vector::Constant(3, 0.5), 0.1, 1.0);
+   CheckClose("initial_condition t: end time", rb.GetOldState().t, 6.0, 1e-13);
+
+   std::stringstream ss;
+   rb.GetOldState().PrintJson(ss);
+   State s(3);
+   s.Read(Json::parse(ss.str()), "round trip");
+   const State &o = rb.GetOldState();
+   const double diff = std::fabs(s.t - o.t) + (s.x - o.x).norm() + (s.v - o.v).norm() +
+                       (s.w - o.w).norm() + (s.R - o.R).norm() + (s.theta - o.theta).norm();
+   CheckClose("PrintJson -> Read round trip", diff, 0, 1e-14);
+}
+
+//---------------------------------------------------------
+// Nearest rotation (SVD polar factor) of a perturbed rotation
+//---------------------------------------------------------
+void NearestRotationTest()
+{
+   Eigen::Vector3d axis(1, 2, -1);
+   axis.normalize();
+   const Matrix R = Eigen::AngleAxisd(0.8, axis).toRotationMatrix();
+   Matrix A = R;
+   A(0,1) += 3e-5;
+   A(2,0) -= 2e-5;
+
+   const Matrix Q = NearestRotation(A);
+   CheckClose("NearestRotation: |Q^T Q - 1|", (Q.transpose()*Q - Matrix::Identity(3, 3)).norm(), 0, 1e-14);
+   CheckClose("NearestRotation: det(Q) = 1", Q.determinant(), 1.0, 1e-15);
+   Check("NearestRotation: closer to A than R is", (Q - A).norm() <= (R - A).norm(),
+         (Q - A).norm(), (R - A).norm());
+   CheckClose("NearestRotation of a rotation is itself", (NearestRotation(R) - R).norm(), 0, 1e-15);
+
+   // Input R with limited precision (6 digits) is accepted and made orthonormal
+   Matrix R6 = (R*1e6).array().round()/1e6;
+   State s(3);
+   s.Read(Json{{"R", R6}}, "6 digits");
+   CheckClose("input R, 6 digits: |R^T R - 1| after reading",
+              (s.R.transpose()*s.R - Matrix::Identity(3, 3)).norm(), 0, 1e-14);
 }
 
 }
@@ -517,12 +685,17 @@ int main()
    TorqueFree();
    InputAngles();
    Conventions();
+   AngleConvention();
    LinearLoad();
    LoadMoment();
    Pendulum();
    Convergence();
    BodyDamping();
    BodyStiffness();
+   TimeStep();
+   Checkpoint();
+   StateIO();
+   NearestRotationTest();
 
    std::printf("\n%d failure(s)\n", failures);
    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

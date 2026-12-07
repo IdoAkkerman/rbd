@@ -24,20 +24,25 @@
 //=========================================================
 // Matrix properties
 //=========================================================
+// Tolerances are relative to the largest entry of A, so the checks
+// do not depend on the units (scale) of A.
 bool isSymmetric(const Matrix &A, double tol)
 {
-   return (A.rows() == A.cols()) &&
-          ((A - A.transpose()).cwiseAbs().maxCoeff() <= tol);
+   if (A.rows() != A.cols()) { return false; }
+   if (A.size() == 0) { return true; }
+   const double scale = A.cwiseAbs().maxCoeff();
+   return (A - A.transpose()).cwiseAbs().maxCoeff() <= tol*scale;
 }
 
 // x^T A x > 0 for all x  <=>  the symmetric part of A has
 // only positive eigenvalues
 bool isPositiveDefinite(const Matrix &A, double tol)
 {
-   if (A.rows() != A.cols()) { return false; }
+   if (A.rows() != A.cols() || A.size() == 0) { return false; }
    Matrix S = 0.5*(A + A.transpose());
    Eigen::SelfAdjointEigenSolver<Matrix> es(S, Eigen::EigenvaluesOnly);
-   return es.eigenvalues().minCoeff() > tol;
+   const double scale = es.eigenvalues().cwiseAbs().maxCoeff();
+   return es.eigenvalues().minCoeff() > tol*scale;
 }
 
 bool isSPD(const Matrix &A, double tol)
@@ -168,6 +173,20 @@ Matrix Inverse(const Matrix &A)
       throw std::runtime_error("Inverse: matrix is singular");
    }
    return lu.inverse();
+}
+
+//=========================================================
+// Nearest rotation: orthogonal polar factor via the SVD
+//=========================================================
+Matrix NearestRotation(const Matrix &A)
+{
+   Eigen::JacobiSVD<Matrix> svd(A, Eigen::ComputeFullU | Eigen::ComputeFullV);
+   Matrix Q = svd.matrixU()*svd.matrixV().transpose();
+   if (!(Q.determinant() > 0))
+   {
+      throw std::invalid_argument("NearestRotation: matrix is a reflection, not a rotation");
+   }
+   return Q;
 }
 
 //=========================================================

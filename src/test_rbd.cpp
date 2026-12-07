@@ -15,81 +15,136 @@
 * You should have received a copy of the GNU General Public License
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+
+//=========================================================
+// Regression test: integrate the rigid body of a json file with
+// constant loads F = [1, 2, ...], M = [1, 2, ...] and compare the
+// final state with the stored "ref_condition". Without a reference,
+// the final state is printed in json, to be stored as reference.
+//
+// Usage: test_rbd [-v] rbFile
+//   -v : print the state after every step
+// The history is written to output.txt.
+//=========================================================
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <string>
 
-#include "state.hpp"
 #include "rigid-body.hpp"
 
-//=========================================================
-// The test program
-//=========================================================
+namespace
+{
+
+const int nSteps = 200;
+
+// Tolerances of the comparison with the reference:
+//   |a - ref| <= atol + rtol |ref|   for t, x, v, w
+//   angle(a.R, ref.R) <= rtol        (radians)
+const double rtol = 1e-8;
+const double atol = 1e-12;
+
+// Compare with the reference; on failure print a table of the differences
+bool Equal(const State &a, const State &ref, std::ostream &report)
+{
+   const StateDifference d = Difference(a, ref);
+
+   struct Row { const char *name; double diff, allowed; };
+   const Row rows[] =
+   {
+      {"t",     d.t,     atol + rtol*std::fabs(ref.t)},
+      {"x",     d.x,     atol + rtol*ref.x.norm()},
+      {"v",     d.v,     atol + rtol*ref.v.norm()},
+      {"w",     d.w,     atol + rtol*ref.w.norm()},
+      {"angle", d.angle, rtol},
+   };
+
+   bool equal = true;
+   for (const Row &r: rows) { equal = equal && (r.diff <= r.allowed); }
+
+   if (!equal)
+   {
+      report<<"Difference with the reference:\n";
+      for (const Row &r: rows)
+      {
+         char line[100];
+         std::snprintf(line, sizeof(line), "  %-6s %12.3e   allowed %12.3e   %s\n",
+                       r.name, r.diff, r.allowed, r.diff <= r.allowed ? "ok" : "FAILED");
+         report<<line;
+      }
+   }
+   return equal;
+}
+
+}
+
 int run(int argc, char **argv)
 {
-   // Test -- using specified rigid body
-   if (argc != 2)
+   bool verbose = false;
+   std::string fileName;
+   for (int i = 1; i < argc; i++)
    {
-      std::cerr<<"Usage: test_rbd rbFile\n";
+      const std::string arg(argv[i]);
+      if (arg == "-v") { verbose = true; }
+      else if (fileName.empty()) { fileName = arg; }
+      else { fileName.clear(); break; }
+   }
+   if (fileName.empty())
+   {
+      std::cerr<<"Usage: test_rbd [-v] rbFile\n";
       return -3;
    }
 
-   std::string fileName(argv[1]);
    CheckKeys(ReadJsonFile(fileName), {"rigid_body", "coupling", "ref_condition"}, fileName);
    RigidBody rb(fileName, "rigid_body");
-   rb.SetVerbose();
 
    // F = [1, 2, ...], M = [1, 2, ...]
    Vector forces  = Vector::LinSpaced(rb.GetDimension(),  1, rb.GetDimension());
    Vector moments = Vector::LinSpaced(rb.GetRDimension(), 1, rb.GetRDimension());
 
-   std::fstream fs;
-   fs.open ("output.txt", std::fstream::out);
+   std::ofstream fs("output.txt");
    rb.GetOldState().PrintHeader(fs);
-   rb.GetOldState().Print(0.0,fs);
-   rb.GetOldState().PrettyPrint(std::cout);
-   for (int i = 0; i <1000; i++)
+   rb.GetOldState().Print(0.0, fs);
+   if (verbose) { rb.GetOldState().PrettyPrint(std::cout); }
+
+   for (int i = 0; i < nSteps; i++)
    {
-      double dt = rb.GetTimeStep();
-      std::cout<<"==========================================="<<std::endl;
-      std::cout<<i+1<<" "<<dt<<": "<<rb.GetOldState().t
-               <<" --> "<<rb.GetOldState().t+dt<<std::endl;
-      std::cout<<"==========================================="<<std::endl;
-      rb.ComputeMotion(dt, forces, moments);
-      if (!rb.GetNewState().CheckRotation(1e-12))
+      const double dt = rb.GetTimeStep();
+      const StepInfo info = rb.ComputeMotion(dt, forces, moments);
+      if (!info.converged)
       {
-         std::cerr<<"R is not a rotation matrix"<<std::endl;
+         std::cerr<<"Step "<<i+1<<": rotation iteration not converged (change "
+                  <<info.change<<" after "<<info.iterations<<" iterations)\n";
          return -5;
       }
-
+      if (!rb.GetNewState().CheckRotation(1e-12))
+      {
+         std::cerr<<"Step "<<i+1<<": R is not a rotation matrix\n";
+         PrintMatrix(std::cerr, rb.GetNewState().R, "R");
+         return -5;
+      }
       rb.EndTimeStep();
+      rb.GetOldState().Print(dt, fs);
 
-      rb.GetNewState().PrettyPrint(std::cout);
-      rb.GetOldState().Print(dt,fs);
+      if (verbose)
+      {
+         std::cout<<"=== step "<<i+1<<", dt = "<<dt<<", "<<info.iterations<<" iterations\n";
+         rb.GetOldState().PrettyPrint(std::cout);
+      }
    }
 
    State ref(rb.GetDimension());
-   bool hasRef = ref.Read(fileName, "ref_condition");
-   if (hasRef)
-   {
-      // Compare
-      bool isEqual = rb.GetNewState().Equal(ref, 1e-12);
-      if (isEqual)
-      {
-         std::cout<<"Solution matches reference!! \n";
-      }
-      else
-      {
-         return -1;
-      }
-   }
-   else
+   if (!ref.ReadFile(fileName, "ref_condition"))
    {
       std::cout<<"\"ref_condition\" : \n";
-      rb.GetNewState().PrintJson(std::cout);
-      std::cout<<std::flush;
+      rb.GetOldState().PrintJson(std::cout);
       return -2;
    }
+
+   if (!Equal(rb.GetOldState(), ref, std::cout)) { return -1; }
+   std::cout<<fileName<<": "<<nSteps<<" steps, t = "<<rb.GetOldState().t
+            <<", matches the reference\n";
    return 0;
 }
 

@@ -41,11 +41,22 @@ struct Load
    Vector F, M;
    Matrix B;
 
-   Load() {};
+   Load() = default;
    explicit Load(int dim);                        // Zero load
    Load(const Vector &F, const Vector &M);        // No moment arms
 
    Vector Moment(const Matrix &R) const;          // Total moment at R
+};
+
+//=========================================================
+// Outcome of one time step (the library does not print: the
+// caller decides what to do, e.g. retry with a smaller step)
+//=========================================================
+struct StepInfo
+{
+   bool converged = false;   // rotation iteration converged
+   int iterations = 0;       // number of rotation iterations used
+   double change = 0.0;      // last change in R (Frobenius norm)
 };
 
 //=========================================================
@@ -72,14 +83,12 @@ private:
 
    double dt_max = 0.0;      // Maximum time step
    double theta_max = 0.0;   // Maximum rotation per time step
-   int iter = -1;            // Iteration counter
-   bool verbose = false;
 
 
    State state_old, state_new;
    State state_checkpoint;   // State at the start of the coupling window
 
-   // Defacto contructor
+   // Common part of the constructors
    void Construct(const Json &data);
 
    // Total rotational damping in the configuration with rotation R:
@@ -91,39 +100,44 @@ private:
    Matrix Stiffness(const Matrix &R) const;
 
 public:
-   // Contructors (throw std::invalid_argument for invalid input)
-   RigidBody(std::string fileName, std::string rbName);
-   RigidBody(std::string fileName);
-   RigidBody(const Json &data);
+   // Constructors (throw std::invalid_argument for invalid input)
+   //   from the json object of the rigid body
+   explicit RigidBody(const Json &data);
+   //   from the block `block` of a json file
+   RigidBody(const std::string &fileName, const std::string &block);
+
+   // A single string would silently convert to a json *string* value:
+   // use RigidBody(fileName, "rigid_body") to read a file
+   RigidBody(const char *) = delete;
+   RigidBody(const std::string &) = delete;
 
    // Info
-   int GetDimension() {return dim;};
-   int GetRDimension() {return rdim;};
-   int GetIterationCount() {return iter;};
-   void Print(std::ostream &out = std::cout);
-   State& GetNewState() { return state_new; };
-   State& GetOldState() { return state_old; };
-
-   void SetVerbose(bool verb = true) { verbose = verb;};
+   int GetDimension() const { return dim; }
+   int GetRDimension() const { return rdim; }
+   void Print(std::ostream &out = std::cout) const;
+   const State& GetNewState() const { return state_new; }
+   const State& GetOldState() const { return state_old; }
 
    // Time stepping routines
-   double GetTimeStep();
+   double GetTimeStep() const;
 
    // Advance from state_old to state_new over dt, with the load L0 at
    // the start and L1 at the end of the time step (trapezoidal rule).
-   // The rotation is found iteratively; returns false (and warns) if
-   // the change in R did not drop below tol within iter_max iterations.
-   bool ComputeMotion(double dt, const Load &L0, const Load &L1,
-                      int iter_max = 100, double tol = 1e-12);
+   // The rotation is found iteratively; the result reports whether the
+   // change in R dropped below tol within iter_max iterations. If not,
+   // state_new is inaccurate: retry with a smaller dt (state_old is
+   // unchanged, so this is always possible).
+   StepInfo ComputeMotion(double dt, const Load &L0, const Load &L1,
+                          int iter_max = 100, double tol = 1e-12);
 
    // Constant force F and moment M over the time step
-   bool ComputeMotion(double dt, const Vector &F, const Vector &M,
-                      int iter_max = 100, double tol = 1e-12);
+   StepInfo ComputeMotion(double dt, const Vector &F, const Vector &M,
+                          int iter_max = 100, double tol = 1e-12);
 
    // Checkpointing for implicit coupling (also with subcycling)
-   void SaveOldState()   { state_checkpoint = state_old; };
-   void ReloadOldState() { state_old = state_checkpoint; };
-   void EndTimeStep()    { state_old = state_new; };
+   void SaveOldState()   { state_checkpoint = state_old; }
+   void ReloadOldState() { state_old = state_checkpoint; }
+   void EndTimeStep()    { state_old = state_new; }
 };
 
 #endif

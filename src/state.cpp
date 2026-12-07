@@ -16,17 +16,26 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 #include "state.hpp"
 
 //=========================================================
-// Convert the angles to a rotation matrix
-//   2D: counter-clockwise angle
-//   3D: Tait-Bryan angles [a, b, c], R = Rx(a) Ry(b) Rz(c)
-// GetRotation(R) is the inverse of GetRotation(angles)
-// (in 3D for |b| < pi/2).
+// Convert angles to a rotation matrix R (body -> world: a vector
+// X in body axes is R X in world axes). Rotations are active:
+// a positive angle turns counter-clockwise about the axis.
+//
+//   2D: [angle] about z
+//   3D: [roll, pitch, yaw] = [phi, theta, psi], the standard
+//       aerospace / maritime convention (ISO, SNAME, Fossen):
+//          R = Rz(psi) Ry(theta) Rx(phi)
+//       i.e. starting from the world axes: yaw about z, then pitch
+//       about the new y axis, then roll about the newest x axis.
+//
+// GetRotation(R) is the inverse of GetRotation(angles), with roll
+// and yaw in (-pi, pi] and pitch in [-pi/2, pi/2].
 //=========================================================
 Matrix GetRotation(const Vector &rad)
 {
@@ -34,37 +43,17 @@ Matrix GetRotation(const Vector &rad)
    if (rad.size() == 1)
    {
       R.setZero(2,2);
-      R(0,0) = cos(rad[0]);
-      R(0,1) = -sin(rad[0]);
+      R(0,0) = std::cos(rad[0]);
+      R(0,1) = -std::sin(rad[0]);
       R(1,0) = -R(0,1);
       R(1,1) = R(0,0);
    }
    else if (rad.size() == 3)
    {
-      Matrix Zgamma, Ybeta, Xalpha;
-
-      Xalpha.setZero(3,3);
-      Xalpha(0,0) = 1.0;
-      Xalpha(1,1) = cos(rad[0]);
-      Xalpha(1,2) = -sin(rad[0]);
-      Xalpha(2,1) = -Xalpha(1,2);
-      Xalpha(2,2) = Xalpha(1,1);
-
-      Ybeta.setZero(3,3);
-      Ybeta(0,0) = cos(rad[1]);
-      Ybeta(0,2) = sin(rad[1]);  // Flipped!!
-      Ybeta(1,1) = 1.0;
-      Ybeta(2,0) = -Ybeta(0,2);
-      Ybeta(2,2) = Ybeta(0,0);
-
-      Zgamma.setZero(3,3);
-      Zgamma(0,0) = cos(rad[2]);
-      Zgamma(0,1) = -sin(rad[2]);
-      Zgamma(1,0) = -Zgamma(0,1);
-      Zgamma(1,1) = Zgamma(0,0);
-      Zgamma(2,2) = 1.0;
-
-      R = Xalpha*Ybeta*Zgamma;
+      const double roll = rad[0], pitch = rad[1], yaw = rad[2];
+      R = (Eigen::AngleAxisd(yaw,   Eigen::Vector3d::UnitZ()) *
+           Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY()) *
+           Eigen::AngleAxisd(roll,  Eigen::Vector3d::UnitX())).toRotationMatrix();
    }
    else
    {
@@ -84,9 +73,12 @@ Vector GetRotation(const Matrix &R)
    }
    else if (dim == 3)
    {
-      theta[0] = atan2(-R(1,2),R(2,2));
-      theta[1] = asin(R(0,2));
-      theta[2] = atan2(-R(0,1),R(0,0));
+      // R = Rz(psi) Ry(theta) Rx(phi):
+      //   R(2,0) = -sin(theta),  R(2,1) / R(2,2) = tan(phi),  R(1,0) / R(0,0) = tan(psi)
+      // Clamp: rounding can push |R(2,0)| just above 1 at 90 degrees pitch
+      theta[0] = std::atan2(R(2,1), R(2,2));
+      theta[1] = -std::asin(std::clamp(R(2,0), -1.0, 1.0));
+      theta[2] = std::atan2(R(1,0), R(0,0));
    }
    else
    {
@@ -97,7 +89,7 @@ Vector GetRotation(const Matrix &R)
 
 
 //=========================================================
-// Define the rigid body class
+// State
 //=========================================================
 State::State(int dim_)
 {
@@ -114,7 +106,7 @@ void State::Initialize(int dim_)
    w.setZero(rdim);
    theta.setZero(rdim);
    R.setIdentity(dim, dim);
-   I.setZero(dim, dim);
+   I.setZero(rdim, rdim);
 }
 
 void State::SetInertiaTensor(const Matrix &I0)
@@ -130,60 +122,30 @@ void State::SetInertiaTensor(const Matrix &I0)
 bool State::CheckRotation(double tol) const
 {
    // R R^T = 1 and det(R) = +1
-   Matrix RRt = R*R.transpose();
-   double norm = (RRt - Matrix::Identity(dim, dim)).norm();
-   bool ok = (norm < tol) && (std::fabs(R.determinant() - 1.0) < tol);
-   if (!ok)
-   {
-      std::cout<<" |R R^T - 1| = " << norm<<", det(R) = "<<R.determinant()<<std::endl;
-      std::cout<<" R = "; PrintMatrix(std::cout, R);
-   }
-   return ok;
+   const double norm = (R*R.transpose() - Matrix::Identity(dim, dim)).norm();
+   return (norm < tol) && (std::fabs(R.determinant() - 1.0) < tol);
 }
 
-bool State::Equal(const State &org, double tol) const
+StateDifference Difference(const State &a, const State &b)
 {
-   if (dim != org.dim)
+   if (a.dim != b.dim)
    {
-      throw std::invalid_argument("State::Equal: states differ in dimension");
+      throw std::invalid_argument("Difference: states differ in dimension");
    }
-   double dt = t - org.t;
-   Vector dx = x - org.x;
-   Vector dv = v - org.v;
-   Vector dtheta = theta - org.theta;
-   Matrix dR = R - org.R;
-   Vector dw = w - org.w;
-
-   // Squared norms, as on main
-   bool check = (std::fabs(dt) < tol) &&
-                (dx.squaredNorm() < tol) &&
-                (dv.squaredNorm() < tol) &&
-                (dtheta.squaredNorm() < tol) &&
-                (dR.squaredNorm() < tol) &&
-                (dw.squaredNorm() < tol);
-
-   if (!check)
-   {
-      std::cout<<"dt = "<<dt<<std::endl;
-      PrintVector(std::cout, dx, "dx");
-      PrintVector(std::cout, dv, "dv");
-      PrintVector(std::cout, dtheta, "dtheta");
-      PrintMatrix(std::cout, dR, "dR");
-      PrintVector(std::cout, dw, "dw");
-   }
-
-   return check;
+   StateDifference d;
+   d.t = std::fabs(a.t - b.t);
+   d.x = (a.x - b.x).norm();
+   d.v = (a.v - b.v).norm();
+   d.w = (a.w - b.w).norm();
+   d.angle = RotationVector(a.R.transpose()*b.R).norm();
+   return d;
 }
 
-bool State::Read(std::string fileName, std::string stateName)
+bool State::ReadFile(const std::string &fileName, const std::string &block)
 {
-   Json data = ReadJsonFile(fileName);
-   if (!data.contains(stateName))
-   {
-      std::cout<<"Could not find "<<stateName<<" in file "<<fileName<<"\n";
-      return false;
-   } 
-   Read(data.at(stateName), stateName);
+   const Json data = ReadJsonFile(fileName);
+   if (!data.contains(block)) { return false; }
+   Read(data.at(block), block);
    return true;
 }
 
@@ -212,45 +174,53 @@ void State::Read(const Json &data, const std::string &context)
    };
 
    // Read state data -- zero if not defined
-   t = data.value("t", 0.0);
+   t = 0.0;
+   ReadJson(data, "t", t, context);
    if (!std::isfinite(t)) { throw std::invalid_argument("\"" + context + "/t\" is not finite"); }
 
    // Displacement
-   ReadJson(data, "x", x);
+   ReadJson(data, "x", x, context);
    checkSize("x", x.size(), dim);
 
    // Velocity
-   ReadJson(data, "v", v);
+   ReadJson(data, "v", v, context);
    checkSize("v", v.size(), dim);
 
    // Angular Velocity
-   ReadJson(data, "w", w);
+   ReadJson(data, "w", w, context);
    checkSize("w", w.size(), rdim);
 
    // Rotation matrix
    if (data.contains("angles_deg"))
    {
-      ReadJson(data,"angles_deg",theta);
+      ReadJson(data, "angles_deg", theta, context);
       checkSize("angles_deg", theta.size(), rdim);
-      theta *= M_PI/180;
+      theta *= EIGEN_PI/180;
 
       R = GetRotation(theta);
    }
    else if (data.contains("radians"))
    {
-      ReadJson(data,"radians", theta);
+      ReadJson(data, "radians", theta, context);
       checkSize("radians", theta.size(), rdim);
       R = GetRotation(theta);
    }
    else if (data.contains("R"))
    {
-      ReadJson(data,"R", R);
+      ReadJson(data, "R", R, context);
       checkSize("R", R.rows(), dim);
       checkSize("R", R.cols(), dim);
-      if (!CheckRotation(1e-6))
+
+      // Accept a rotation given with limited precision, and replace it by
+      // the nearest rotation, so the simulation starts orthonormal
+      const double error = (R.transpose()*R - Matrix::Identity(dim, dim)).norm();
+      if (!(error < 1e-4) || !(R.determinant() > 0))
       {
-         throw std::invalid_argument("\"" + context + "/R\" is not a rotation matrix");
+         throw std::invalid_argument("\"" + context + "/R\" is not a rotation matrix (|R^T R - 1| = " +
+                                     std::to_string(error) + ", det(R) = " +
+                                     std::to_string(R.determinant()) + ")");
       }
+      R = NearestRotation(R);
       theta = GetRotation(R);
    }
    else

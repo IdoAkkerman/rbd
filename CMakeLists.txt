@@ -65,8 +65,10 @@ else ()
     cmake_policy(SET CMP0135 NEW)
   endif ()
   include(FetchContent)
+  # SHA-256 as published in the release notes of v3.11.3
   FetchContent_Declare(json
-    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
   FetchContent_MakeAvailable(json)
 endif ()
 
@@ -80,12 +82,15 @@ if (precice_FOUND)
   add_executable(precice_rbd src/precice_rbd.cpp)
   target_link_libraries(precice_rbd PRIVATE rbd precice::precice)
   install(TARGETS precice_rbd DESTINATION bin)
+
+  # Dummy fluid participant to test the adapter (see examples/coupling)
+  add_executable(test_coupling src/test_coupling.cpp)
+  target_link_libraries(test_coupling PRIVATE rbd precice::precice)
 endif ()
 
-# Stand-alone test driver
+# Stand-alone test driver (a test, not installed)
 add_executable(test_rbd src/test_rbd.cpp)
 target_link_libraries(test_rbd PRIVATE rbd)
-install(TARGETS test_rbd DESTINATION bin)
 
 # Tests against exact solutions
 add_executable(test_exact src/test_exact.cpp)

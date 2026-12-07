@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -34,7 +35,7 @@
 //     "rigid_body" : { ... },             // see RigidBody
 //     "coupling" :                        // optional
 //     {
-//       "center" : [0, 0, 0],             // centre of rotation in the
+//       "center" : [0, 0, 0],             // centre of mass in the
 //                                         // reference configuration
 //       "read"   : ["Forces", "Moments"],
 //       "write"  : ["Displacements", "Velocities",
@@ -53,6 +54,10 @@
 // where X is the vertex position relative to "center", and
 // rdim = 1 (scalar data) in 2D and 3 (vector data) in 3D.
 //
+// "center" must be the centre of mass: the equations of motion
+// (m x'' = F and the moment balance) hold about that point, and
+// x is its displacement. Using another point gives wrong dynamics.
+//
 // Defaults: read Forces, write Displacements. All data listed
 // must exist on the mesh in the preCICE configuration.
 //
@@ -69,21 +74,24 @@ const std::set<std::string> knownRead  = {"Forces", "Moments"};
 const std::set<std::string> knownWrite = {"Displacements", "Velocities",
                                           "Rotations", "AngularVelocities"};
 
-void Error(const std::string &msg)
+// All errors are thrown: they leave run() by stack unwinding, so the
+// preCICE Participant is destroyed, which finalizes it (closes the
+// communication) also when the run stops early. main() reports them.
+[[noreturn]] void Error(const std::string &msg)
 {
-   std::cerr<<"precice_rbd: "<<msg<<std::endl;
-   std::exit(EXIT_FAILURE);
+   throw std::runtime_error(msg);
 }
+
+// Non-convergence of the rotation iteration: retry the step with half
+// the time step, at most this many times, before stopping
+const int maxHalvings = 5;
 
 std::set<std::string> DataNames(const Json &coupling, const char *key,
                                 const std::vector<std::string> &defaults,
                                 const std::set<std::string> &known)
 {
    std::vector<std::string> names = defaults;
-   if (coupling.contains(key))
-   {
-      names = coupling.at(key).get<std::vector<std::string>>();
-   }
+   ReadJson(coupling, key, names, "coupling");
 
    for (const auto &name: names)
    {
@@ -164,7 +172,7 @@ int run(int argc, char **argv)
    }
 
    Vector center = Vector::Zero(dim);
-   ReadJson(coupling, "center", center);
+   ReadJson(coupling, "center", center, "coupling");
    if (center.size() != dim) { Error("coupling/center should have dim components"); }
 
    // Direct access to the complete received mesh:
@@ -179,7 +187,7 @@ int run(int argc, char **argv)
 
    participant.initialize();
 
-   // Vertices and their position relative to the centre of rotation
+   // Vertices and their position relative to the centre of mass
    const int nVertices = participant.getMeshVertexSize(meshName);
    std::vector<double>              coordinates(nVertices*dim);
    std::vector<precice::VertexID>   vertexIDs(nVertices);
@@ -217,14 +225,28 @@ int run(int argc, char **argv)
       {
          rb.SaveOldState();
       }
-      const double dt = std::min(participant.getMaxTimeStepSize(),
-                                 rb.GetTimeStep());
+      double dt = std::min(participant.getMaxTimeStepSize(), rb.GetTimeStep());
 
-      // Loads at the start and the end of the time step
+      // Loads at the start and the end of the time step. If the rotation
+      // iteration does not converge, halve the step (preCICE subcycles).
       const Load L0 = readLoad(0.0);
-      const Load L1 = readLoad(dt);
+      for (int halvings = 0; ; halvings++)
+      {
+         const StepInfo info = rb.ComputeMotion(dt, L0, readLoad(dt));
+         if (info.converged) { break; }
 
-      rb.ComputeMotion(dt, L0, L1);
+         if (halvings == maxHalvings)
+         {
+            Error("rotation iteration not converged at t = " +
+                  std::to_string(rb.GetOldState().t) + " with dt = " + std::to_string(dt) +
+                  " (after " + std::to_string(maxHalvings) + " halvings): last change in R = " +
+                  std::to_string(info.change) + " after " + std::to_string(info.iterations) +
+                  " iterations");
+         }
+         dt *= 0.5;
+         std::cout<<"precice_rbd: rotation iteration not converged at t = "
+                  <<rb.GetOldState().t<<", retrying with dt = "<<dt<<std::endl;
+      }
 
       // Rigid body motion of the vertices
       const State &s1 = rb.GetNewState();
@@ -277,7 +299,7 @@ int main(int argc, char **argv)
    }
    catch (const std::exception &e)   // e.g. invalid input
    {
-      Error(e.what());
+      std::cerr<<"precice_rbd: "<<e.what()<<std::endl;
    }
    return EXIT_FAILURE;
 }

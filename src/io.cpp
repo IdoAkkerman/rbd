@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <vector>
@@ -169,14 +168,19 @@ void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
 }
 
 //=========================================================
-// Read optional entries
+// Error while reading an entry
 //=========================================================
-void ReadJson(const Json &j, const char *key, Vector &v)
+void ThrowReadError(const std::string &context, const char *key,
+                    const std::exception &e)
 {
-   if (j.contains(key)) { j.at(key).get_to(v); }
-}
+   // Drop nlohmann's "[json.exception.type_error.302] " prefix
+   std::string reason = e.what();
+   if (!reason.empty() && reason[0] == '[')
+   {
+      const auto pos = reason.find("] ");
+      if (pos != std::string::npos) { reason = reason.substr(pos + 2); }
+   }
 
-void ReadJson(const Json &j, const char *key, Matrix &m)
-{
-   if (j.contains(key)) { j.at(key).get_to(m); }
+   const std::string where = context.empty() ? key : context + "/" + key;
+   throw std::invalid_argument("\"" + where + "\": " + reason);
 }

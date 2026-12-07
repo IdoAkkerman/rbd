@@ -27,32 +27,55 @@ Matrix GetRotation(const Vector &rad);
 Vector GetRotation(const Matrix &R);
 
 //=========================================================
-// Define the rigid body class
+// State of a rigid body at one instant in time
 //=========================================================
 class State
 {
 public:
-   int dim, rdim;
-   double t = -1.0;
+   int dim = 0, rdim = 0;
+   double t = 0.0;
    Vector x,v;     // Displacement & Velocity;
    Matrix R;       // Rotation matrix
    Vector theta;   // Rotation angles, derived from R (see GetRotation)
    Vector w;       // Angular velocity
-   Matrix I;       // Inertia tensor --> in current configuration
+   Matrix I;       // Inertia tensor in the current configuration (rdim x rdim)
 
-   State() {};
-   State(int dim);
+   State() = default;
+   explicit State(int dim);
 
    void Initialize(int dim_);
    void SetInertiaTensor(const Matrix &I0);
    bool CheckRotation(double tol = 1e-12) const;   // R orthogonal, det(R) = 1
-   bool Equal(const State &org, double tol = 1e-12) const;
-   bool Read(std::string fileName, std::string rbName);
+
+   // Read the state from the json object `data`; `context` names it in
+   // error messages
    void Read(const Json &data, const std::string &context = "state");
+   // Read the state from the block `block` of a json file; returns false
+   // if the file has no such block
+   bool ReadFile(const std::string &fileName, const std::string &block);
+
+   // A string would silently convert to a json *string* value: use ReadFile
+   void Read(const char *, const std::string & = "") = delete;
+   void Read(const std::string &, const std::string & = "") = delete;
+
    void PrettyPrint(std::ostream &out = std::cout) const;
    void PrintJson(std::ostream &out = std::cout) const;
    void PrintHeader(std::ostream &out) const;
    void Print(double dt, std::ostream &out) const;
 };
+
+//=========================================================
+// Difference between two states, per quantity (absolute, in the
+// units of the quantity). The rotation is compared by the angle
+// of the rotation from a.R to b.R, |RotationVector(a.R^T b.R)|:
+// a physical measure without the singularities of Euler angles.
+// Throws if the states differ in dimension.
+//=========================================================
+struct StateDifference
+{
+   double t, x, v, w, angle;
+};
+
+StateDifference Difference(const State &a, const State &b);
 
 #endif

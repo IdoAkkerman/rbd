@@ -38,6 +38,7 @@ using Matrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic,
 //=========================================================
 // Matrix properties
 //=========================================================
+// tol is relative to the size of the entries / eigenvalues of A
 bool isSymmetric(const Matrix &A, double tol = 1e-12);
 bool isPositiveDefinite(const Matrix &A, double tol = 1e-12);
 bool isSPD(const Matrix &A, double tol = 1e-12);
@@ -49,6 +50,11 @@ bool isSPD(const Matrix &A, double tol = 1e-12);
 Matrix Skew(const Vector &v);
 Vector Axial(const Matrix &S);   // Inverse of Skew: Axial(Skew(v)) = v
 Matrix Inverse(const Matrix &A);
+
+// The rotation closest to A (in the Frobenius norm): the orthogonal
+// factor of the polar decomposition, U V^T with A = U S V^T (SVD).
+// Throws if that is a reflection (det < 0) instead of a rotation.
+Matrix NearestRotation(const Matrix &A);
 
 // Moment of force f acting at arm r, defined as the dual of Skew:
 //    Moment(r, f) . w  ==  f . (Skew(w) r)    for all w

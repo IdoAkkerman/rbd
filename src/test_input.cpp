@@ -250,12 +250,74 @@ int main()
                                    "matrix rows differ in length"},
       {"dt negative",              With("dt", -0.1),                 "dt should be positive"},
       {"theta_max zero",           With("theta_max", 0.0),           "theta_max should be positive"},
-      {"mass not a number",        With("mass", "heavy"),            "type must be number"},
+      {"mass not a number",        With("mass", "heavy"),            "\"rigid_body/mass\": type must be number"},
+      {"I0 entry not a number",    With("I0", Json::parse(R"([[1,0,0],[0,1,0],[0,0,"a"]])")),
+                                   "\"rigid_body/I0\": type must be number"},
+      {"dt not a number",          With("dt", Json::array()),        "\"rigid_body/dt\": type must be number"},
    };
    for (const auto &c: cases)
    {
       ExpectError("rigid_body: " + c.name, [&] { Construct(c.body); }, {c.part});
    }
+
+   // Wrong types in "initial_condition" name the entry
+   ExpectError("initial_condition: x not an array",
+               [] { Construct(With("x", 3, "initial_condition")); },
+               {"\"initial_condition/x\": type must be array"});
+   ExpectError("initial_condition: t not a number",
+               [] { Construct(With("t", "now", "initial_condition")); },
+               {"\"initial_condition/t\": type must be number"});
+
+   // Matrices may also be given as a flat, square array (row by row)
+   ExpectOK("flat matrix input (Kr as 9 numbers)", []
+   {
+      Construct(With("Kr", Json::parse("[1, 0, 0, 0, 2, 0, 0, 0, 3]")));
+   });
+   ExpectError("flat matrix input, not square (5 numbers)",
+               [] { Construct(With("Kr", Json::parse("[1, 0, 0, 0, 2]"))); },
+               {"\"rigid_body/Kr\": flat matrix is not square"});
+   ExpectOK("flat matrix equals nested matrix", []
+   {
+      const Matrix a = Json::parse("[1, 2, 3, 4]").get<Matrix>();
+      const Matrix b = Json::parse("[[1, 2], [3, 4]]").get<Matrix>();
+      if (a != b) { throw std::runtime_error("flat and nested differ"); }
+   });
+
+   // Rotation given with limited precision is accepted, a clearly
+   // non-orthogonal one is not
+   ExpectOK("initial_condition: R with 6 digits", []
+   {
+      Json j = With("radians", "", "initial_condition");
+      j["initial_condition"]["R"] = Json::parse(
+         "[[0.936293, -0.275096, 0.218351], [0.289629, 0.956425, -0.036957], [-0.198669, 0.097843, 0.975170]]");
+      Construct(j);
+   });
+   ExpectError("initial_condition: R off by 1e-3", []
+   {
+      Json j = With("radians", "", "initial_condition");
+      j["initial_condition"]["R"] = Json::parse("[[1.001,0,0],[0,1,0],[0,0,1]]");
+      Construct(j);
+   }, {"\"initial_condition/R\" is not a rotation matrix"});
+
+   // Inertia checks are relative to its size (independent of units)
+   ExpectOK("I0 of a tiny body (1e-13 * identity)", []
+   {
+      Construct(With("I0", Matrix(1e-13*Matrix::Identity(3, 3))));
+   });
+   ExpectOK("I0 with large, rounded values (asymmetry 4e-15 relative)", []
+   {
+      Matrix I(3, 3);
+      I << 1.2345678901e6, 2.3456789012e5, 0,
+           2.3456789012e5 + 1e-9, 3.4567890123e6, 0,
+           0, 0, 4e6;
+      Construct(With("I0", I));
+   });
+   ExpectError("I0 asymmetric by 1e-6 relative", []
+   {
+      Matrix I = Matrix::Identity(3, 3);
+      I(0, 1) = 1e-6;
+      Construct(With("I0", I));
+   }, {"I0 should be symmetric positive definite"});
 
    // 2D: the rotational matrices are 1x1
    ExpectError("rigid_body 2D: Kr given as 2x2", []
@@ -307,7 +369,7 @@ int main()
    }, {"dt should be positive"});
    ExpectError("missing input file", []
    {
-      RigidBody rb(std::string("does-not-exist.json"));
+      RigidBody rb("does-not-exist.json", "rigid_body");
    }, {"could not be opened"});
 
    std::printf("\n%d failure(s)\n", failures);

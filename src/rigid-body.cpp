@@ -62,7 +62,7 @@ std::string Size(int n) { return std::to_string(n) + "x" + std::to_string(n); }
 void ReadSquare(const Json &data, const char *key, int n, Matrix &A)
 {
    A.setZero(n, n);
-   ReadJson(data, key, A);
+   ReadJson(data, key, A, "rigid_body");
    Require(A.rows() == n && A.cols() == n,
            std::string(key) + " should be " + Size(n));
    Require(A.allFinite(), std::string(key) + " is not finite");
@@ -71,14 +71,15 @@ void ReadSquare(const Json &data, const char *key, int n, Matrix &A)
 // Read an optional positive number
 double ReadPositive(const Json &data, const char *key, double def)
 {
-   const double value = data.value(key, def);
+   double value = def;
+   ReadJson(data, key, value, "rigid_body");
    Require(std::isfinite(value) && value > 0, std::string(key) + " should be positive");
    return value;
 }
 }
 
 //=========================================================
-// Defacto Constructor
+// Common part of the constructors
 //=========================================================
 void RigidBody::Construct(const Json &data)
 {
@@ -103,6 +104,7 @@ void RigidBody::Construct(const Json &data)
    Require(data.contains("I0"), "I0 is required");
    ReadSquare(data, "I0", rdim, I0);
    Require(isSPD(I0), "I0 should be symmetric positive definite");
+   I0 = 0.5*(I0 + I0.transpose());   // Remove rounding asymmetry
 
    // Rotational damping: in global axes (Cr) and/or in body axes (Cr_body)
    ReadSquare(data, "Cr", rdim, Cr);
@@ -130,26 +132,24 @@ void RigidBody::Construct(const Json &data)
 
 }
 
-// Constructor
-RigidBody::RigidBody(std::string fileName, std::string rbName)
-{
-   Construct(ReadJsonFile(fileName).at(rbName));
-}
-
-// Constructor
-RigidBody::RigidBody(std::string fileName)
-{
-   Construct(ReadJsonFile(fileName));
-}
-
-// Constructor
+// Constructors
 RigidBody::RigidBody(const Json &data)
 {
    Construct(data);
 }
 
+RigidBody::RigidBody(const std::string &fileName, const std::string &block)
+{
+   const Json input = ReadJsonFile(fileName);
+   if (!input.contains(block))
+   {
+      throw std::invalid_argument("no \"" + block + "\" in file " + fileName);
+   }
+   Construct(input.at(block));
+}
+
 // Print
-void RigidBody::Print(std::ostream &out)
+void RigidBody::Print(std::ostream &out) const
 {
    // Object data
    out<<"Dimension = "<<dim<<std::endl;
@@ -178,22 +178,23 @@ Matrix RigidBody::Stiffness(const Matrix &R) const
    return Kr + R*Kr_body*R.transpose();
 }
 
-double RigidBody::GetTimeStep()
+// Largest time step: dt_max, and at most theta_max rotation per step
+double RigidBody::GetTimeStep() const
 {
    return std::fmin(dt_max, theta_max/std::sqrt(state_old.w.squaredNorm() + 1e-24));
-};
+}
 
 // Time integration routine, constant load
-bool RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
-                              int iter_max, double tol)
+StepInfo RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
+                                  int iter_max, double tol)
 {
    const Load L(F, M);
    return ComputeMotion(dt, L, L, iter_max, tol);
 }
 
 // Time integration routine
-bool RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
-                              int iter_max, double tol)
+StepInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
+                                  int iter_max, double tol)
 {
    for (const Load *L: {&L0, &L1})
    {
@@ -247,9 +248,11 @@ bool RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
    const Matrix C_old  = Damping(state_old.R);
    const Vector S_old  = hasKr ? Vector(Stiffness(state_old.R)*rv_old) : Vector();
 
-   bool converged = false;
-   for (iter = 0; iter < iter_max; iter++)
+   StepInfo info;
+   for (int iter = 0; iter < iter_max; iter++)
    {
+      info.iterations = iter + 1;
+
       state_new.SetInertiaTensor(I0);
       Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Damping(state_new.R));
 
@@ -270,22 +273,12 @@ bool RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
 
       Matrix Rn= Qm_inv*Qp*state_old.R;
 
-      double change = (state_new.R - Rn).norm();
+      info.change = (state_new.R - Rn).norm();
       state_new.R =  Rn;
 
-      if (change < tol) { converged = true; break; }
-   }
-   if (!converged)
-   {
-      std::cerr<<"Warning: rotation not converged in "<<iter_max
-               <<" iterations at t = "<<state_new.t<<std::endl;
+      if (info.change < tol) { info.converged = true; break; }
    }
    // Angles for output
    state_new.theta = GetRotation(state_new.R);
-   if (verbose)
-   {
-      std::cout<<"iter = "<<iter<<std::endl;
-      std::cout<<"dtheta = "<<dt*state_new.w.norm() <<std::endl;
-   }
-   return converged;
+   return info;
 }

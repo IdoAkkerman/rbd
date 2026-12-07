@@ -67,8 +67,24 @@ Json ReadJsonFile(const std::string &fileName);
 void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
                const std::string &context);
 
-// Set v / m from j[key] if the key exists; leave untouched otherwise
-void ReadJson(const Json &j, const char *key, Vector &v);
-void ReadJson(const Json &j, const char *key, Matrix &m);
+// Throws std::invalid_argument for a value that could not be read,
+// naming "context/key" and the reason (e.g. the wrong type)
+[[noreturn]] void ThrowReadError(const std::string &context, const char *key,
+                                 const std::exception &e);
+
+// Set value from j[key] if the key exists; leave it untouched otherwise
+template <typename T>
+void ReadJson(const Json &j, const char *key, T &value, const std::string &context = "")
+{
+   if (!j.contains(key)) { return; }
+   try
+   {
+      j.at(key).get_to(value);
+   }
+   catch (const std::exception &e)
+   {
+      ThrowReadError(context, key, e);
+   }
+}
 
 #endif
