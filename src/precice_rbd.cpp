@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -26,16 +26,26 @@
 #include <precice/precice.hpp>
 
 #include "io.hpp"
-#include "rigid-body.hpp"
+#include "rigid_body.hpp"
+
+using namespace rbd;
 
 //=========================================================
+// preCICE adapter for the rigid body (see README)
+//
+// Usage: precice_rbd rbFile preciceConfigFile participantName meshName
+//
+// The adapter runs as one (serial) process; preCICE handles the
+// communication with a parallel flow solver. It accesses the mesh
+// `meshName` received from the flow solver directly.
+//
 // Input file layout
 //
 //   {
 //     "rigid_body" : { ... },             // see RigidBody
 //     "coupling" :                        // optional
 //     {
-//       "center" : [0, 0, 0],             // centre of mass in the
+//       "center" : [0, 0, 0],             // center of mass in the
 //                                         // reference configuration
 //       "read"   : ["Forces", "Moments"],
 //       "write"  : ["Displacements", "Velocities",
@@ -54,7 +64,7 @@
 // where X is the vertex position relative to "center", and
 // rdim = 1 (scalar data) in 2D and 3 (vector data) in 3D.
 //
-// "center" must be the centre of mass: the equations of motion
+// "center" must be the center of mass: the equations of motion
 // (m x'' = F and the moment balance) hold about that point, and
 // x is its displacement. Using another point gives wrong dynamics.
 //
@@ -91,7 +101,7 @@ std::set<std::string> DataNames(const Json &coupling, const char *key,
                                 const std::set<std::string> &known)
 {
    std::vector<std::string> names = defaults;
-   ReadJson(coupling, key, names, "coupling");
+   ReadOptional(coupling, key, names, "coupling");
 
    for (const auto &name: names)
    {
@@ -104,7 +114,7 @@ std::set<std::string> DataNames(const Json &coupling, const char *key,
 }
 
 // Views on the (row-major) Eigen storage, no copies
-::precice::span<double> to_span(Matrix &m)
+::precice::span<double> ToSpan(Matrix &m)
 {
    return {m.data(), static_cast<std::size_t>(m.size())};
 }
@@ -120,13 +130,13 @@ int run(int argc, char **argv)
    if (argc != 5)
    {
       std::cout<<"Usage:\n";
-      std::cout<<"  precice_rbd rbFile configFile solverName meshName\n";
+      std::cout<<"  precice_rbd rbFile preciceConfigFile participantName meshName\n";
       return EXIT_FAILURE;
    }
 
    const std::string rbFile(argv[1]);
    const std::string configFile(argv[2]);
-   const std::string solverName(argv[3]);
+   const std::string participantName(argv[3]);
    const std::string meshName(argv[4]);
 
    // Configure rigid body
@@ -142,10 +152,10 @@ int run(int argc, char **argv)
    auto writes = [&](const char *name) { return writeNames.count(name) > 0; };
 
    // Configure precice
-   precice::Participant participant(solverName, configFile, 0, 1);
+   precice::Participant participant(participantName, configFile, 0, 1);
 
    const int dim  = participant.getMeshDimensions(meshName);
-   const int rdim = rb.GetRDimension();
+   const int rdim = rb.GetRotationDimension();
    if (dim != rb.GetDimension())
    {
       Error("mesh dimension (" + std::to_string(dim) + ") does not match "
@@ -172,7 +182,7 @@ int run(int argc, char **argv)
    }
 
    Vector center = Vector::Zero(dim);
-   ReadJson(coupling, "center", center, "coupling");
+   ReadOptional(coupling, "center", center, "coupling");
    if (center.size() != dim) { Error("coupling/center should have dim components"); }
 
    // Direct access to the complete received mesh:
@@ -187,7 +197,7 @@ int run(int argc, char **argv)
 
    participant.initialize();
 
-   // Vertices and their position relative to the centre of mass
+   // Vertices and their position relative to the center of mass
    const int nVertices = participant.getMeshVertexSize(meshName);
    std::vector<double>              coordinates(nVertices*dim);
    std::vector<precice::VertexID>   vertexIDs(nVertices);
@@ -206,13 +216,13 @@ int run(int argc, char **argv)
       Load L(dim);
       if (reads("Forces"))
       {
-         participant.readData(meshName, "Forces", vertexIDs, t_rel, to_span(forces));
+         participant.readData(meshName, "Forces", vertexIDs, t_rel, ToSpan(forces));
          L.F = forces.colwise().sum().transpose();
          L.B = forces.transpose()*X0;           // sum_i f_i X_i^T
       }
       if (reads("Moments"))
       {
-         participant.readData(meshName, "Moments", vertexIDs, t_rel, to_span(moments));
+         participant.readData(meshName, "Moments", vertexIDs, t_rel, ToSpan(moments));
          L.M = moments.colwise().sum().transpose();
       }
       return L;
@@ -223,9 +233,9 @@ int run(int argc, char **argv)
    {
       if (participant.requiresWritingCheckpoint())
       {
-         rb.SaveOldState();
+         rb.SaveCheckpoint();
       }
-      double dt = std::min(participant.getMaxTimeStepSize(), rb.GetTimeStep());
+      double dt = std::min(participant.getMaxTimeStepSize(), rb.MaxTimeStep());
 
       // Loads at the start and the end of the time step. If the rotation
       // iteration does not converge, halve the step (preCICE subcycles).
@@ -256,30 +266,30 @@ int run(int argc, char **argv)
       {
          data = arm1 - X0;
          data.rowwise() += s1.x.transpose();
-         participant.writeData(meshName, "Displacements", vertexIDs, to_span(data));
+         participant.writeData(meshName, "Displacements", vertexIDs, ToSpan(data));
       }
       if (writes("Velocities"))
       {
          data = arm1*Skew(s1.w).transpose();
          data.rowwise() += s1.v.transpose();
-         participant.writeData(meshName, "Velocities", vertexIDs, to_span(data));
+         participant.writeData(meshName, "Velocities", vertexIDs, ToSpan(data));
       }
       if (writes("Rotations"))
       {
          rdata = RotationVector(s1.R).transpose().replicate(nVertices, 1);
-         participant.writeData(meshName, "Rotations", vertexIDs, to_span(rdata));
+         participant.writeData(meshName, "Rotations", vertexIDs, ToSpan(rdata));
       }
       if (writes("AngularVelocities"))
       {
          rdata = s1.w.transpose().replicate(nVertices, 1);
-         participant.writeData(meshName, "AngularVelocities", vertexIDs, to_span(rdata));
+         participant.writeData(meshName, "AngularVelocities", vertexIDs, ToSpan(rdata));
       }
 
       participant.advance(dt);
 
       if (participant.requiresReadingCheckpoint())
       {
-         rb.ReloadOldState();   // Window not converged: back to its start
+         rb.LoadCheckpoint();   // Window not converged: back to its start
       }
       else
       {

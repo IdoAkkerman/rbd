@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -39,7 +39,9 @@
 
 #include <precice/precice.hpp>
 
-#include "rigid-body.hpp"
+#include "rigid_body.hpp"
+
+using namespace rbd;
 
 namespace
 {
@@ -78,7 +80,7 @@ Setup MakeSetup(int dim)
    return s;
 }
 
-::precice::span<double> to_span(Matrix &m)
+::precice::span<double> ToSpan(Matrix &m)
 {
    return {m.data(), static_cast<std::size_t>(m.size())};
 }
@@ -108,7 +110,7 @@ int run(int argc, char **argv)
    const std::string mesh = "Fluid-Mesh";
 
    std::vector<precice::VertexID> ids(n);
-   participant.setMeshVertices(mesh, to_span(s.X), ids);
+   participant.setMeshVertices(mesh, ToSpan(s.X), ids);
    participant.initialize();
 
    Matrix u(n, dim), v(n, dim), rot(n, rdim), w(n, rdim);
@@ -120,14 +122,14 @@ int run(int argc, char **argv)
       const double dt = participant.getMaxTimeStepSize();
       windowSize = std::max(windowSize, dt);
 
-      participant.writeData(mesh, "Forces",  ids, to_span(s.f));
-      participant.writeData(mesh, "Moments", ids, to_span(s.m));
+      participant.writeData(mesh, "Forces",  ids, ToSpan(s.f));
+      participant.writeData(mesh, "Moments", ids, ToSpan(s.m));
       participant.advance(dt);
 
-      participant.readData(mesh, "Displacements",     ids, 0.0, to_span(u));
-      participant.readData(mesh, "Velocities",        ids, 0.0, to_span(v));
-      participant.readData(mesh, "Rotations",         ids, 0.0, to_span(rot));
-      participant.readData(mesh, "AngularVelocities", ids, 0.0, to_span(w));
+      participant.readData(mesh, "Displacements",     ids, 0.0, ToSpan(u));
+      participant.readData(mesh, "Velocities",        ids, 0.0, ToSpan(v));
+      participant.readData(mesh, "Rotations",         ids, 0.0, ToSpan(rot));
+      participant.readData(mesh, "AngularVelocities", ids, 0.0, ToSpan(w));
 
       iterations++;
       if (!participant.requiresReadingCheckpoint()) { windows++; }
@@ -141,7 +143,7 @@ int run(int argc, char **argv)
    //------------------------------------------------------
    RigidBody rb(input.at("rigid_body"));
    Vector center = Vector::Zero(dim);
-   ReadJson(input.at("coupling"), "center", center, "coupling");
+   ReadOptional(input.at("coupling"), "center", center, "coupling");
    Matrix X0 = s.X;
    X0.rowwise() -= center.transpose();
 
@@ -160,7 +162,7 @@ int run(int argc, char **argv)
       double remaining = windowSize;
       while (remaining > 1e-12*windowSize)
       {
-         const double dt = std::min(remaining, rb.GetTimeStep());
+         const double dt = std::min(remaining, rb.MaxTimeStep());
          const double t0 = rb.GetOldState().t;
          if (!rb.ComputeMotion(dt, load(t0), load(t0 + dt)).converged)
          {

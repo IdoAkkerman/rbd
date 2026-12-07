@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -32,7 +32,9 @@
 #include <iostream>
 #include <string>
 
-#include "rigid-body.hpp"
+#include "rigid_body.hpp"
+
+using namespace rbd;
 
 namespace
 {
@@ -46,7 +48,7 @@ const double rtol = 1e-8;
 const double atol = 1e-12;
 
 // Compare with the reference; on failure print a table of the differences
-bool Equal(const State &a, const State &ref, std::ostream &report)
+bool Equal(std::ostream &report, const State &a, const State &ref)
 {
    const StateDifference d = Difference(a, ref);
 
@@ -101,16 +103,16 @@ int run(int argc, char **argv)
 
    // F = [1, 2, ...], M = [1, 2, ...]
    Vector forces  = Vector::LinSpaced(rb.GetDimension(),  1, rb.GetDimension());
-   Vector moments = Vector::LinSpaced(rb.GetRDimension(), 1, rb.GetRDimension());
+   Vector moments = Vector::LinSpaced(rb.GetRotationDimension(), 1, rb.GetRotationDimension());
 
    std::ofstream fs("output.txt");
    rb.GetOldState().PrintHeader(fs);
-   rb.GetOldState().Print(0.0, fs);
+   rb.GetOldState().PrintRow(fs, 0.0);
    if (verbose) { rb.GetOldState().PrettyPrint(std::cout); }
 
    for (int i = 0; i < nSteps; i++)
    {
-      const double dt = rb.GetTimeStep();
+      const double dt = rb.MaxTimeStep();
       const StepInfo info = rb.ComputeMotion(dt, forces, moments);
       if (!info.converged)
       {
@@ -125,7 +127,7 @@ int run(int argc, char **argv)
          return -5;
       }
       rb.EndTimeStep();
-      rb.GetOldState().Print(dt, fs);
+      rb.GetOldState().PrintRow(fs, dt);
 
       if (verbose)
       {
@@ -142,7 +144,7 @@ int run(int argc, char **argv)
       return -2;
    }
 
-   if (!Equal(rb.GetOldState(), ref, std::cout)) { return -1; }
+   if (!Equal(std::cout, rb.GetOldState(), ref)) { return -1; }
    std::cout<<fileName<<": "<<nSteps<<" steps, t = "<<rb.GetOldState().t
             <<", matches the reference\n";
    return 0;

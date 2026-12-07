@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -23,29 +23,43 @@
 
 #include "io.hpp"
 
-Matrix GetRotation(const Vector &rad);
-Vector GetRotation(const Matrix &R);
+namespace rbd
+{
 
 //=========================================================
-// State of a rigid body at one instant in time
+// Conversion between angles and the rotation matrix R
+// (convention: see state.cpp and the README)
+//   2D: [angle]               counter-clockwise about z
+//   3D: [roll, pitch, yaw]    R = Rz(yaw) Ry(pitch) Rx(roll)
+//=========================================================
+Matrix RotationFromAngles(const Vector &angles);
+Vector AnglesFromRotation(const Matrix &R);
+
+//=========================================================
+// State of a rigid body at one instant in time. All vectors are in
+// world axes. In 2D, rdim = 1 and w, angles, I have one component.
 //=========================================================
 class State
 {
 public:
-   int dim = 0, rdim = 0;
-   double t = 0.0;
-   Vector x,v;     // Displacement & Velocity;
-   Matrix R;       // Rotation matrix
-   Vector theta;   // Rotation angles, derived from R (see GetRotation)
-   Vector w;       // Angular velocity
-   Matrix I;       // Inertia tensor in the current configuration (rdim x rdim)
+   int dim = 0;        // Spatial dimension: 2 or 3
+   int rdim = 0;       // Rotational dimension: 1 (2D) or 3 (3D)
+   double t = 0.0;     // Time
+   Vector x, v;        // Displacement and velocity of the center of mass
+   Matrix R;           // Rotation matrix, body -> world axes (dim x dim)
+   Vector angles;      // Angles of R, for output only (see AnglesFromRotation)
+   Vector w;           // Angular velocity
+   Matrix I;           // Inertia in the current configuration: R I0 R^T
 
    State() = default;
-   explicit State(int dim);
+   explicit State(int dim_);
 
-   void Initialize(int dim_);
+   // At rest at the origin, not rotated, for the given dimension
+   void Initialize(int dimension);
+   // Set I from the inertia in body axes I0, for the current R
    void SetInertiaTensor(const Matrix &I0);
-   bool CheckRotation(double tol = 1e-12) const;   // R orthogonal, det(R) = 1
+   // R orthogonal and det(R) = 1, within tol
+   bool CheckRotation(double tol = 1e-12) const;
 
    // Read the state from the json object `data`; `context` names it in
    // error messages
@@ -58,10 +72,12 @@ public:
    void Read(const char *, const std::string & = "") = delete;
    void Read(const std::string &, const std::string & = "") = delete;
 
+   // Output: readable, as json (a state block for an input file), and
+   // as one row of a table (the column names are given by PrintHeader)
    void PrettyPrint(std::ostream &out = std::cout) const;
    void PrintJson(std::ostream &out = std::cout) const;
    void PrintHeader(std::ostream &out) const;
-   void Print(double dt, std::ostream &out) const;
+   void PrintRow(std::ostream &out, double dt) const;
 };
 
 //=========================================================
@@ -77,5 +93,7 @@ struct StateDifference
 };
 
 StateDifference Difference(const State &a, const State &b);
+
+} // namespace rbd
 
 #endif

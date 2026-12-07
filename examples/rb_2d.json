@@ -8,7 +8,7 @@
          "x": [0, 0],
          "v": [0, 0],
          "w": [0.5],
-         "radians": [0.3]
+         "angles_rad": [0.3]
       }
    },
    "ref_condition": {

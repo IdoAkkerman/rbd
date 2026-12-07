@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -21,12 +21,15 @@
 
 #include "linalg.hpp"
 
+namespace rbd
+{
+
 //=========================================================
 // Matrix properties
 //=========================================================
 // Tolerances are relative to the largest entry of A, so the checks
 // do not depend on the units (scale) of A.
-bool isSymmetric(const Matrix &A, double tol)
+bool IsSymmetric(const Matrix &A, double tol)
 {
    if (A.rows() != A.cols()) { return false; }
    if (A.size() == 0) { return true; }
@@ -36,7 +39,7 @@ bool isSymmetric(const Matrix &A, double tol)
 
 // x^T A x > 0 for all x  <=>  the symmetric part of A has
 // only positive eigenvalues
-bool isPositiveDefinite(const Matrix &A, double tol)
+bool IsPositiveDefinite(const Matrix &A, double tol)
 {
    if (A.rows() != A.cols() || A.size() == 0) { return false; }
    Matrix S = 0.5*(A + A.transpose());
@@ -45,9 +48,9 @@ bool isPositiveDefinite(const Matrix &A, double tol)
    return es.eigenvalues().minCoeff() > tol*scale;
 }
 
-bool isSPD(const Matrix &A, double tol)
+bool IsSPD(const Matrix &A, double tol)
 {
-   return isSymmetric(A, tol) && isPositiveDefinite(A, tol);
+   return IsSymmetric(A, tol) && IsPositiveDefinite(A, tol);
 }
 
 //=========================================================
@@ -143,23 +146,23 @@ Vector Moment(const Vector &r, const Vector &f)
 //=========================================================
 Vector RotationVector(const Matrix &R)
 {
-   Vector theta;
+   Vector rv;
    if (R.rows() == 2)
    {
       // R = [c -s; s c]
-      theta.resize(1);
-      theta[0] = std::atan2(R(1,0), R(0,0));
+      rv.resize(1);
+      rv[0] = std::atan2(R(1,0), R(0,0));
    }
    else if (R.rows() == 3)
    {
       Eigen::AngleAxisd aa{Eigen::Matrix3d(R)};
-      theta = aa.angle()*aa.axis();
+      rv = aa.angle()*aa.axis();
    }
    else
    {
       throw std::invalid_argument("RotationVector: matrix of size " + std::to_string(R.rows()));
    }
-   return theta;
+   return rv;
 }
 
 //=========================================================
@@ -228,3 +231,5 @@ void PrintMatrix(std::ostream &out, const Matrix &m, const std::string &key)
       PrintVector(out, m.row(i).transpose());
    }
 }
+
+} // namespace rbd

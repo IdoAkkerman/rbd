@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -29,30 +29,30 @@ namespace nlohmann
 //=========================================================
 // Vector
 //=========================================================
-void adl_serializer<Vector>::to_json(json &j, const Vector &v)
+void adl_serializer<rbd::Vector>::to_json(json &j, const rbd::Vector &v)
 {
    j = std::vector<double>(v.data(), v.data() + v.size());
 }
 
-void adl_serializer<Vector>::from_json(const json &j, Vector &v)
+void adl_serializer<rbd::Vector>::from_json(const json &j, rbd::Vector &v)
 {
    const auto tmp = j.get<std::vector<double>>();
-   v = Eigen::Map<const Vector>(tmp.data(), tmp.size());
+   v = Eigen::Map<const rbd::Vector>(tmp.data(), tmp.size());
 }
 
 //=========================================================
 // Matrix
 //=========================================================
-void adl_serializer<Matrix>::to_json(json &j, const Matrix &m)
+void adl_serializer<rbd::Matrix>::to_json(json &j, const rbd::Matrix &m)
 {
    j = json::array();
    for (Eigen::Index i = 0; i < m.rows(); i++)
    {
-      j.push_back(Vector(m.row(i).transpose()));
+      j.push_back(rbd::Vector(m.row(i).transpose()));
    }
 }
 
-void adl_serializer<Matrix>::from_json(const json &j, Matrix &m)
+void adl_serializer<rbd::Matrix>::from_json(const json &j, rbd::Matrix &m)
 {
    if (!j.is_array() || j.empty())
    {
@@ -86,10 +86,13 @@ void adl_serializer<Matrix>::from_json(const json &j, Matrix &m)
       {
          throw std::invalid_argument("flat matrix is not square");
       }
-      m = Eigen::Map<const Matrix>(flat.data(), n, n);
+      m = Eigen::Map<const rbd::Matrix>(flat.data(), n, n);
    }
 }
 }
+
+namespace rbd
+{
 
 //=========================================================
 // Read a complete json file
@@ -134,7 +137,8 @@ std::size_t EditDistance(const std::string &a, const std::string &b)
 }
 
 void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
-               const std::string &context)
+               const std::string &context,
+               const std::map<std::string, std::string> &renamed)
 {
    if (!j.is_object())
    {
@@ -147,6 +151,13 @@ void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
       if (std::find(allowed.begin(), allowed.end(), key) != allowed.end())
       {
          continue;
+      }
+
+      const auto old = renamed.find(key);
+      if (old != renamed.end())
+      {
+         throw std::invalid_argument("key \"" + key + "\" in \"" + context +
+                                     "\" has been renamed to \"" + old->second + "\"");
       }
 
       std::string msg = "unknown key \"" + key + "\" in \"" + context + "\"";
@@ -170,8 +181,8 @@ void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
 //=========================================================
 // Error while reading an entry
 //=========================================================
-void ThrowReadError(const std::string &context, const char *key,
-                    const std::exception &e)
+void detail::ThrowReadError(const std::string &context, const char *key,
+                            const std::exception &e)
 {
    // Drop nlohmann's "[json.exception.type_error.302] " prefix
    std::string reason = e.what();
@@ -184,3 +195,5 @@ void ThrowReadError(const std::string &context, const char *key,
    const std::string where = context.empty() ? key : context + "/" + key;
    throw std::invalid_argument("\"" + where + "\": " + reason);
 }
+
+} // namespace rbd

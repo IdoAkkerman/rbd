@@ -5,13 +5,13 @@ set(SOURCES
    linalg.cpp
    io.cpp
    state.cpp
-   rigid-body.cpp)
+   rigid_body.cpp)
 
 set(HEADERS
    linalg.hpp
    io.hpp
    state.hpp
-   rigid-body.hpp)
+   rigid_body.hpp)
 
 add_library(rbd ${SOURCES} ${HEADERS})
 # Eigen and nlohmann_json types appear in the public headers, hence PUBLIC

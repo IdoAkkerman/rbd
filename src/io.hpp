@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -18,6 +18,7 @@
 #ifndef RBD_IO_HPP
 #define RBD_IO_HPP
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,10 @@
 
 #include "linalg.hpp"
 
+namespace rbd
+{
 using Json = nlohmann::json;
+}
 
 //=========================================================
 // Json <-> Vector / Matrix conversion
@@ -41,19 +45,22 @@ using Json = nlohmann::json;
 namespace nlohmann
 {
 template <>
-struct adl_serializer<Vector>
+struct adl_serializer<rbd::Vector>
 {
-   static void to_json(json &j, const Vector &v);
-   static void from_json(const json &j, Vector &v);
+   static void to_json(json &j, const rbd::Vector &v);
+   static void from_json(const json &j, rbd::Vector &v);
 };
 
 template <>
-struct adl_serializer<Matrix>
+struct adl_serializer<rbd::Matrix>
 {
-   static void to_json(json &j, const Matrix &m);
-   static void from_json(const json &j, Matrix &m);
+   static void to_json(json &j, const rbd::Matrix &m);
+   static void from_json(const json &j, rbd::Matrix &m);
 };
 }
+
+namespace rbd
+{
 
 //=========================================================
 // Helpers
@@ -63,18 +70,23 @@ Json ReadJsonFile(const std::string &fileName);
 
 // Input validation: throws std::invalid_argument if j is not an object or
 // contains a key that is not in `allowed`. The message names `context`
-// and, for a likely misspelling, the closest allowed key.
+// and, for a likely misspelling, the closest allowed key. `renamed` maps
+// keys of earlier versions to their new name, for a clear message.
 void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
-               const std::string &context);
+               const std::string &context,
+               const std::map<std::string, std::string> &renamed = {});
 
-// Throws std::invalid_argument for a value that could not be read,
-// naming "context/key" and the reason (e.g. the wrong type)
+namespace detail
+{
+// Used by ReadOptional: throws std::invalid_argument for a value that
+// could not be read, naming "context/key" and the reason (e.g. the type)
 [[noreturn]] void ThrowReadError(const std::string &context, const char *key,
                                  const std::exception &e);
+}
 
 // Set value from j[key] if the key exists; leave it untouched otherwise
 template <typename T>
-void ReadJson(const Json &j, const char *key, T &value, const std::string &context = "")
+void ReadOptional(const Json &j, const char *key, T &value, const std::string &context = "")
 {
    if (!j.contains(key)) { return; }
    try
@@ -83,8 +95,10 @@ void ReadJson(const Json &j, const char *key, T &value, const std::string &conte
    }
    catch (const std::exception &e)
    {
-      ThrowReadError(context, key, e);
+      detail::ThrowReadError(context, key, e);
    }
 }
+
+} // namespace rbd
 
 #endif

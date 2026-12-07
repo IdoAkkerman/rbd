@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -22,7 +22,10 @@
 #include <string>
 
 #include "state.hpp"
-#include "rigid-body.hpp"
+#include "rigid_body.hpp"
+
+namespace rbd
+{
 
 //=========================================================
 // Load
@@ -41,7 +44,7 @@ Load::Load(const Vector &F_, const Vector &M_) : Load(static_cast<int>(F_.size()
    M = M_;
 }
 
-Vector Load::Moment(const Matrix &R) const
+Vector Load::TotalMoment(const Matrix &R) const
 {
    return M + Axial(B*R.transpose() - R*B.transpose());
 }
@@ -62,7 +65,7 @@ std::string Size(int n) { return std::to_string(n) + "x" + std::to_string(n); }
 void ReadSquare(const Json &data, const char *key, int n, Matrix &A)
 {
    A.setZero(n, n);
-   ReadJson(data, key, A, "rigid_body");
+   ReadOptional(data, key, A, "rigid_body");
    Require(A.rows() == n && A.cols() == n,
            std::string(key) + " should be " + Size(n));
    Require(A.allFinite(), std::string(key) + " is not finite");
@@ -72,7 +75,7 @@ void ReadSquare(const Json &data, const char *key, int n, Matrix &A)
 double ReadPositive(const Json &data, const char *key, double def)
 {
    double value = def;
-   ReadJson(data, key, value, "rigid_body");
+   ReadOptional(data, key, value, "rigid_body");
    Require(std::isfinite(value) && value > 0, std::string(key) + " should be positive");
    return value;
 }
@@ -84,7 +87,8 @@ double ReadPositive(const Json &data, const char *key, double def)
 void RigidBody::Construct(const Json &data)
 {
    CheckKeys(data, {"dimension", "mass", "Ct", "Kt", "I0", "Cr", "Cr_body", "Kr", "Kr_body",
-                    "dt", "theta_max", "initial_condition"}, "rigid_body");
+                    "dt", "max_rotation_per_step", "initial_condition"}, "rigid_body",
+             {{"theta_max", "max_rotation_per_step"}});
 
    // Read object data
    Require(data.contains("dimension") && data.at("dimension").is_number_integer(),
@@ -103,22 +107,22 @@ void RigidBody::Construct(const Json &data)
    // Rotational parameters
    Require(data.contains("I0"), "I0 is required");
    ReadSquare(data, "I0", rdim, I0);
-   Require(isSPD(I0), "I0 should be symmetric positive definite");
+   Require(IsSPD(I0), "I0 should be symmetric positive definite");
    I0 = 0.5*(I0 + I0.transpose());   // Remove rounding asymmetry
 
-   // Rotational damping: in global axes (Cr) and/or in body axes (Cr_body)
+   // Rotational damping: in world axes (Cr) and/or in body axes (Cr_body)
    ReadSquare(data, "Cr", rdim, Cr);
    ReadSquare(data, "Cr_body", rdim, Cr_body);
 
    // Rotational stiffness, acting on the rotation vector
-   // in global axes (Kr) and/or in body axes (Kr_body)
-   hasKr = data.contains("Kr") || data.contains("Kr_body");
+   // in world axes (Kr) and/or in body axes (Kr_body)
+   hasRotationalStiffness = data.contains("Kr") || data.contains("Kr_body");
    ReadSquare(data, "Kr", rdim, Kr);
    ReadSquare(data, "Kr_body", rdim, Kr_body);
 
    // Integration parameters
    dt_max    = ReadPositive(data, "dt", 9999999.0);
-   theta_max = ReadPositive(data, "theta_max", 0.5);
+   maxRotationPerStep = ReadPositive(data, "max_rotation_per_step", 0.5);
 
    // Initialize states
    state_new.Initialize(dim);
@@ -178,23 +182,23 @@ Matrix RigidBody::Stiffness(const Matrix &R) const
    return Kr + R*Kr_body*R.transpose();
 }
 
-// Largest time step: dt_max, and at most theta_max rotation per step
-double RigidBody::GetTimeStep() const
+// Largest time step: dt_max, and at most maxRotationPerStep rotation per step
+double RigidBody::MaxTimeStep() const
 {
-   return std::fmin(dt_max, theta_max/std::sqrt(state_old.w.squaredNorm() + 1e-24));
+   return std::fmin(dt_max, maxRotationPerStep/std::sqrt(state_old.w.squaredNorm() + 1e-24));
 }
 
 // Time integration routine, constant load
 StepInfo RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
-                                  int iter_max, double tol)
+                                  int maxIterations, double tol)
 {
    const Load L(F, M);
-   return ComputeMotion(dt, L, L, iter_max, tol);
+   return ComputeMotion(dt, L, L, maxIterations, tol);
 }
 
 // Time integration routine
 StepInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
-                                  int iter_max, double tol)
+                                  int maxIterations, double tol)
 {
    for (const Load *L: {&L0, &L1})
    {
@@ -211,74 +215,85 @@ StepInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
    state_new = state_old;
    state_new.t = state_old.t + dt;
 
-   // Crank-Nicolson in momentum form: the load enters as impulse,
-   // averaged over the time step (trapezoidal rule)
-   Vector F2 = Vector::Zero(2*dim);
-   F2.head(dim) = 0.5*dt*(L0.F + L1.F);
+   //------------------------------------------------------
+   // Translation (Crank-Nicolson, see rigid_body.hpp):
+   //   A_new [v; x]_new = A_old [v; x]_old + [dt (F_old + F_new)/2; 0]
+   // The first block row is the momentum balance (times dt), the
+   // second dx/dt = v.
+   //------------------------------------------------------
+   Vector rhs = Vector::Zero(2*dim);           // load term (impulse)
+   rhs.head(dim) = 0.5*dt*(L0.F + L1.F);
 
    const Matrix eye = Matrix::Identity(dim, dim);
    if (dt != dt_A)
    {
       dt_A = dt;
 
-      const Matrix Mt = m*eye;
+      const Matrix Mt = m*eye;                 // mass matrix
 
-      // Block system for [v; x]
-      Matrix A1(2*dim, 2*dim);
-      A1 << Mt + 0.5*dt*Ct,  0.5*dt*Kt,
-           -0.5*dt*eye,      eye;
+      Matrix A_new(2*dim, 2*dim);
+      A_new << Mt + 0.5*dt*Ct,  0.5*dt*Kt,
+              -0.5*dt*eye,      eye;
 
-      A0.resize(2*dim, 2*dim);
-      A0 << Mt - 0.5*dt*Ct, -0.5*dt*Kt,
-            0.5*dt*eye,      eye;
+      A_old.resize(2*dim, 2*dim);
+      A_old << Mt - 0.5*dt*Ct, -0.5*dt*Kt,
+               0.5*dt*eye,      eye;
 
-      A1_inv = Inverse(A1);
+      invA_new = Inverse(A_new);
    }
 
-   Vector xv0(2*dim);
-   xv0 << state_old.v, state_old.x;
+   Vector vx_old(2*dim);                       // [v; x] at the start
+   vx_old << state_old.v, state_old.x;
 
-   Vector xv = A1_inv*(F2 + A0*xv0);
-   state_new.v = xv.head(dim);
-   state_new.x = xv.tail(dim);
+   const Vector vx_new = invA_new*(rhs + A_old*vx_old);
+   state_new.v = vx_new.head(dim);
+   state_new.x = vx_new.tail(dim);
 
-   // Moments at the start of the time step
-   const Vector rv_old = RotationVector(state_old.R);
-   const Vector M_old  = L0.Moment(state_old.R);
-   const Matrix C_old  = Damping(state_old.R);
-   const Vector S_old  = hasKr ? Vector(Stiffness(state_old.R)*rv_old) : Vector();
+   //------------------------------------------------------
+   // Rotation (see rigid_body.hpp): fixed-point iteration on R_new
+   //------------------------------------------------------
+   // Terms at the start of the time step, which do not change
+   const Vector rv_old = RotationVector(state_old.R);    // rotation vector
+   const Vector M_old  = L0.TotalMoment(state_old.R);    // applied moment
+   const Matrix C_old  = Damping(state_old.R);           // damping matrix
+   const Vector S_old  = hasRotationalStiffness          // spring moment K rv
+                         ? Vector(Stiffness(state_old.R)*rv_old) : Vector();
 
    StepInfo info;
-   for (int iter = 0; iter < iter_max; iter++)
+   for (int iter = 0; iter < maxIterations; iter++)
    {
       info.iterations = iter + 1;
 
+      // Inertia and damping at the current estimate of R_new
       state_new.SetInertiaTensor(I0);
-      Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Damping(state_new.R));
+      const Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Damping(state_new.R));
 
-      // Average moment over the time step (trapezoidal rule), the
-      // moment at the end evaluated in the current estimate of R
-      Vector M_mod = 0.5*(M_old + L1.Moment(state_new.R));
-      if (hasKr)
+      // Moment averaged over the time step (trapezoidal rule), the
+      // moment at the end evaluated at the current estimate of R_new
+      Vector M_avg = 0.5*(M_old + L1.TotalMoment(state_new.R));
+      if (hasRotationalStiffness)
       {
-         // Spring moment -K(R) theta on the rotation vector theta
-         M_mod -= 0.5*(S_old + Stiffness(state_new.R)*RotationVector(state_new.R));
+         // Spring moment -K(R) rv, with rv the rotation vector
+         M_avg -= 0.5*(S_old + Stiffness(state_new.R)*RotationVector(state_new.R));
       }
 
-      state_new.w =  I_inv*((state_old.I - (0.5*dt)*C_old)*state_old.w + dt*M_mod);
+      // Angular momentum balance:
+      //   (I_new + dt/2 C_new) w_new = (I_old - dt/2 C_old) w_old + dt M_avg
+      state_new.w = I_inv*((state_old.I - (0.5*dt)*C_old)*state_old.w + dt*M_avg);
 
-      Matrix Q = Skew(0.5*(state_new.w+state_old.w));
-      Matrix Qp = eye + (dt/2)*Q;
-      Matrix Qm_inv = Inverse(eye - (dt/2)*Q);
+      // Cayley update: R_new = (1 - dt/2 Q)^-1 (1 + dt/2 Q) R_old
+      const Matrix Q = Skew(0.5*(state_new.w + state_old.w));
+      const Matrix R_next = Inverse(eye - (0.5*dt)*Q)*(eye + (0.5*dt)*Q)*state_old.R;
 
-      Matrix Rn= Qm_inv*Qp*state_old.R;
-
-      info.change = (state_new.R - Rn).norm();
-      state_new.R =  Rn;
+      info.change = (state_new.R - R_next).norm();
+      state_new.R = R_next;
 
       if (info.change < tol) { info.converged = true; break; }
    }
-   // Angles for output
-   state_new.theta = GetRotation(state_new.R);
+
+   // Angles of R, for output only
+   state_new.angles = AnglesFromRotation(state_new.R);
    return info;
 }
+
+} // namespace rbd

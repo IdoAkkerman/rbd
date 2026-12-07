@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -23,6 +23,9 @@
 
 #include <Eigen/Dense>
 
+namespace rbd
+{
+
 //=========================================================
 // Dense linear algebra types (thin aliases around Eigen)
 //
@@ -38,17 +41,17 @@ using Matrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic,
 //=========================================================
 // Matrix properties
 //=========================================================
-// tol is relative to the size of the entries / eigenvalues of A
-bool isSymmetric(const Matrix &A, double tol = 1e-12);
-bool isPositiveDefinite(const Matrix &A, double tol = 1e-12);
-bool isSPD(const Matrix &A, double tol = 1e-12);
+// The tolerance tol is relative to the size of the entries (symmetry)
+// or of the eigenvalues (positive definiteness) of A, so the checks do
+// not depend on units.
+bool IsSymmetric(const Matrix &A, double tol = 1e-12);
+bool IsPositiveDefinite(const Matrix &A, double tol = 1e-12);
+bool IsSPD(const Matrix &A, double tol = 1e-12);   // symmetric positive definite
 
 //=========================================================
-// Construction helpers
+// Matrix operations (errors such as wrong sizes or a singular
+// matrix are thrown as exceptions)
 //=========================================================
-// Errors (wrong sizes, singular matrix) are thrown as exceptions
-Matrix Skew(const Vector &v);
-Vector Axial(const Matrix &S);   // Inverse of Skew: Axial(Skew(v)) = v
 Matrix Inverse(const Matrix &A);
 
 // The rotation closest to A (in the Frobenius norm): the orthogonal
@@ -56,16 +59,28 @@ Matrix Inverse(const Matrix &A);
 // Throws if that is a reflection (det < 0) instead of a rotation.
 Matrix NearestRotation(const Matrix &A);
 
-// Moment of force f acting at arm r, defined as the dual of Skew:
-//    Moment(r, f) . w  ==  f . (Skew(w) r)    for all w
-// so that it is energy consistent with the rotation update.
-// This is the usual r x f (in 2D its z-component).
+//=========================================================
+// Rotations
+//
+// An angular velocity w (2D: 1 component about z, 3D: 3) is turned
+// into the matrix Skew(w), with Skew(w) a = w x a: the velocity of a
+// point at a when rotating with w. Positive rotation is
+// counter-clockwise (right-hand rule).
+//=========================================================
+Matrix Skew(const Vector &v);
+Vector Axial(const Matrix &S);   // Inverse of Skew: Axial(Skew(v)) = v
+
+// Moment of a force f acting at arm r: r x f (in 2D its z-component).
+// It is the dual of Skew, Moment(r, f) . w = f . (Skew(w) r) for all w:
+// the power of the moment equals the power of the force, so the moment
+// is consistent with the rotation update.
 Vector Moment(const Vector &r, const Vector &f);
 
-// Rotation vector (axis * angle) of the rotation matrix R, in the
-// same convention as Skew, i.e. R = exp(Skew(RotationVector(R))).
-// 2D: 1 component, 3D: 3 components. The angle is in [0, pi]
-// (3D) or (-pi, pi] (2D), so it jumps when passing half a turn.
+// Rotation vector of the rotation matrix R: the axis of rotation times
+// the angle (radians). It is the inverse of Rodrigues' formula,
+// R = exp(Skew(RotationVector(R))) with exp the matrix exponential.
+// 2D: 1 component, 3D: 3 components. The angle is in [0, pi] (3D) or
+// (-pi, pi] (2D), so it jumps when the body passes half a turn.
 Vector RotationVector(const Matrix &R);
 
 //=========================================================
@@ -73,5 +88,7 @@ Vector RotationVector(const Matrix &R);
 //=========================================================
 void PrintVector(std::ostream &out, const Vector &v, const std::string &key = "");
 void PrintMatrix(std::ostream &out, const Matrix &m, const std::string &key = "");
+
+} // namespace rbd
 
 #endif

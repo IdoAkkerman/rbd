@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -27,7 +27,9 @@
 #include <string>
 #include <vector>
 
-#include "rigid-body.hpp"
+#include "rigid_body.hpp"
+
+using namespace rbd;
 
 namespace
 {
@@ -88,10 +90,10 @@ Json ValidBody()
       "Kr": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
       "Kr_body": [[1, 0, 0], [0, 2, 0], [0, 0, 3]],
       "dt": 0.1,
-      "theta_max": 0.5,
+      "max_rotation_per_step": 0.5,
       "initial_condition": {
          "t": 1.0, "x": [0, 0, 0], "v": [0, 0, 0], "w": [0, 0, 0],
-         "radians": [0.1, 0.2, 0.3]
+         "angles_rad": [0.1, 0.2, 0.3]
       }
    })");
 }
@@ -131,15 +133,15 @@ int main()
    ExpectOK("valid body, rotation given as R", []
    {
       Json j = ValidBody();
-      j["initial_condition"].erase("radians");
+      j["initial_condition"].erase("angles_rad");
       j["initial_condition"]["R"] = Json::parse("[[1,0,0],[0,1,0],[0,0,1]]");
       Construct(j);
    });
 
    // Misspelled keys in "rigid_body", with suggestion
-   ExpectError("rigid_body: theta_mx",
-               [] { Construct(Modified("theta_max", "theta_mx")); },
-               {"\"theta_mx\"", "\"rigid_body\"", "did you mean \"theta_max\""});
+   ExpectError("rigid_body: max_rotation_per_stp",
+               [] { Construct(Modified("max_rotation_per_step", "max_rotation_per_stp")); },
+               {"\"max_rotation_per_stp\"", "\"rigid_body\"", "did you mean \"max_rotation_per_step\""});
    ExpectError("rigid_body: wrong case (kr)",
                [] { Construct(Modified("Kr", "kr")); },
                {"\"kr\"", "did you mean \"Kr\""});
@@ -156,6 +158,14 @@ int main()
                [] { Construct(Modified("initial_condition", "initial_conditions")); },
                {"did you mean \"initial_condition\""});
 
+   // Keys of earlier versions: say what they are called now
+   ExpectError("rigid_body: theta_max (renamed)",
+               [] { Construct(Modified("max_rotation_per_step", "theta_max")); },
+               {"\"theta_max\"", "has been renamed to \"max_rotation_per_step\""});
+   ExpectError("initial_condition: radians (renamed)",
+               [] { Construct(Modified("angles_rad", "radians", "initial_condition")); },
+               {"\"radians\"", "has been renamed to \"angles_rad\""});
+
    // Unknown key without a close match: no suggestion, list allowed keys
    ExpectError("rigid_body: unknown key (colour)", []
    {
@@ -165,9 +175,9 @@ int main()
    }, {"\"colour\"", "Allowed keys:"});
 
    // Keys in "initial_condition"
-   ExpectError("initial_condition: radian",
-               [] { Construct(Modified("radians", "radian", "initial_condition")); },
-               {"\"radian\"", "\"initial_condition\"", "did you mean \"radians\""});
+   ExpectError("initial_condition: angle_rad",
+               [] { Construct(Modified("angles_rad", "angle_rad", "initial_condition")); },
+               {"\"angle_rad\"", "\"initial_condition\"", "did you mean \"angles_rad\""});
    ExpectError("initial_condition: velocity",
                [] { Construct(Modified("v", "velocity", "initial_condition")); },
                {"\"velocity\"", "\"initial_condition\""});
@@ -179,13 +189,13 @@ int main()
       j["initial_condition"]["theta"] = {0.0, 0.0, 0.0};
       Construct(j);
    }, {"\"theta\""});
-   ExpectError("initial_condition: radians and R (one unused)", []
+   ExpectError("initial_condition: angles_rad and R (one unused)", []
    {
       Json j = ValidBody();
       j["initial_condition"]["R"] = Json::parse("[[1,0,0],[0,1,0],[0,0,1]]");
       Construct(j);
    }, {"rotation more than once"});
-   ExpectError("initial_condition: angles_deg and radians", []
+   ExpectError("initial_condition: angles_deg and angles_rad", []
    {
       Json j = ValidBody();
       j["initial_condition"]["angles_deg"] = {10, 20, 30};
@@ -249,7 +259,7 @@ int main()
       {"matrix rows differ",       With("Kr", Json::parse("[[1,0,0],[0,1],[0,0,1]]")),
                                    "matrix rows differ in length"},
       {"dt negative",              With("dt", -0.1),                 "dt should be positive"},
-      {"theta_max zero",           With("theta_max", 0.0),           "theta_max should be positive"},
+      {"max_rotation_per_step zero", With("max_rotation_per_step", 0.0), "max_rotation_per_step should be positive"},
       {"mass not a number",        With("mass", "heavy"),            "\"rigid_body/mass\": type must be number"},
       {"I0 entry not a number",    With("I0", Json::parse(R"([[1,0,0],[0,1,0],[0,0,"a"]])")),
                                    "\"rigid_body/I0\": type must be number"},
@@ -287,14 +297,14 @@ int main()
    // non-orthogonal one is not
    ExpectOK("initial_condition: R with 6 digits", []
    {
-      Json j = With("radians", "", "initial_condition");
+      Json j = With("angles_rad", "", "initial_condition");
       j["initial_condition"]["R"] = Json::parse(
          "[[0.936293, -0.275096, 0.218351], [0.289629, 0.956425, -0.036957], [-0.198669, 0.097843, 0.975170]]");
       Construct(j);
    });
    ExpectError("initial_condition: R off by 1e-3", []
    {
-      Json j = With("radians", "", "initial_condition");
+      Json j = With("angles_rad", "", "initial_condition");
       j["initial_condition"]["R"] = Json::parse("[[1.001,0,0],[0,1,0],[0,0,1]]");
       Construct(j);
    }, {"\"initial_condition/R\" is not a rotation matrix"});
@@ -331,7 +341,7 @@ int main()
       {"x wrong size",          With("x", {0, 0}, "initial_condition"),       "\"initial_condition/x\" has 2 components, expected 3"},
       {"v wrong size",          With("v", {0, 0, 0, 0}, "initial_condition"), "\"initial_condition/v\" has 4 components, expected 3"},
       {"w wrong size",          With("w", {0}, "initial_condition"),          "\"initial_condition/w\" has 1 components, expected 3"},
-      {"radians wrong size",    With("radians", {0.1, 0.2}, "initial_condition"), "\"initial_condition/radians\" has 2 components"},
+      {"radians wrong size",    With("angles_rad", {0.1, 0.2}, "initial_condition"), "\"initial_condition/angles_rad\" has 2 components"},
    };
    for (const auto &c: states)
    {
@@ -339,19 +349,19 @@ int main()
    }
    ExpectError("initial_condition: R wrong size", []
    {
-      Json j = With("radians", "", "initial_condition");
+      Json j = With("angles_rad", "", "initial_condition");
       j["initial_condition"]["R"] = I2;
       Construct(j);
    }, {"\"initial_condition/R\" has 2 components, expected 3"});
    ExpectError("initial_condition: R not a rotation (scaled)", []
    {
-      Json j = With("radians", "", "initial_condition");
+      Json j = With("angles_rad", "", "initial_condition");
       j["initial_condition"]["R"] = Json::parse("[[2,0,0],[0,2,0],[0,0,2]]");
       Construct(j);
    }, {"\"initial_condition/R\" is not a rotation matrix"});
    ExpectError("initial_condition: R a reflection (det = -1)", []
    {
-      Json j = With("radians", "", "initial_condition");
+      Json j = With("angles_rad", "", "initial_condition");
       j["initial_condition"]["R"] = Json::parse("[[1,0,0],[0,1,0],[0,0,-1]]");
       Construct(j);
    }, {"\"initial_condition/R\" is not a rotation matrix"});

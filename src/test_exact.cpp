@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -25,7 +25,9 @@
 #include <sstream>
 #include <string>
 
-#include "rigid-body.hpp"
+#include "rigid_body.hpp"
+
+using namespace rbd;
 
 namespace
 {
@@ -78,7 +80,7 @@ void FreeMass(int dim)
    {
       RigidBody rb(Body(dim));
       Vector F = Vector::LinSpaced(dim, 1, dim);
-      Run(rb, F, Vector::Zero(rb.GetRDimension()), dt, 1.0);
+      Run(rb, F, Vector::Zero(rb.GetRotationDimension()), dt, 1.0);
 
       const State &s = rb.GetOldState();
       const std::string tag = std::to_string(dim) + "D free mass, dt = " + std::to_string(dt);
@@ -136,7 +138,7 @@ void ConstantMoment()
       CheckClose("2D constant moment: w = M t/I",            s.w[0], 0.5, 1e-12);
       CheckClose("2D constant moment: angle = M t^2/(2I)",  RotationVector(s.R)[0], 0.25, 1e-5);
       CheckClose("2D constant moment: R(1,0) = sin(angle)",  s.R(1,0), std::sin(0.25), 1e-5);
-      CheckClose("2D constant moment: theta = angle",        s.theta[0], 0.25, 1e-5);
+      CheckClose("2D constant moment: angles = angle",        s.angles[0], 0.25, 1e-5);
    }
    {  // 3D, I0 = diag(1,2,3), moment about z
       Json j = Body(3);
@@ -153,7 +155,7 @@ void ConstantMoment()
 }
 
 //---------------------------------------------------------
-// Rotational spring: static equilibrium Kr theta = M, reached
+// Rotational spring: static equilibrium Kr rv = M, reached
 // with (near critical) rotational damping.
 //---------------------------------------------------------
 void RotationalSpring()
@@ -176,7 +178,7 @@ void RotationalSpring()
       Vector M(3); M << 0.5, 1.0, 1.5;
       Run(rb, Vector::Zero(3), M, 0.01, 10.0);
       Vector rv_exact = Vector::Constant(3, 0.005);
-      CheckClose("3D rotational spring: |theta - Kr^-1 M|",
+      CheckClose("3D rotational spring: |rv - Kr^-1 M|",
                  (RotationVector(rb.GetOldState().R) - rv_exact).norm(), 0.0, 1e-8);
    }
 }
@@ -214,38 +216,38 @@ void InputAngles()
    for (double a: {0.3, 2.0, -2.5})
    {
       State s(2);
-      s.Read(Json{{"radians", {a}}});
+      s.Read(Json{{"angles_rad", {a}}});
       const std::string tag = "2D radians " + std::to_string(a);
       CheckClose(tag + ": R(1,0) = sin(a)",        s.R(1,0), std::sin(a), 1e-14);
-      CheckClose(tag + ": GetRotation(R) = a",     GetRotation(s.R)[0], a, 1e-14);
+      CheckClose(tag + ": AnglesFromRotation(R) = a",     AnglesFromRotation(s.R)[0], a, 1e-14);
       CheckClose(tag + ": RotationVector(R) = a",  RotationVector(s.R)[0], a, 1e-14);
    }
    {
       State s(3);
-      s.Read(Json{{"radians", {1.2, 0.1, -0.4}}});
+      s.Read(Json{{"angles_rad", {1.2, 0.1, -0.4}}});
       Vector a(3); a << 1.2, 0.1, -0.4;
-      CheckClose("3D radians: |GetRotation(R) - a|", (GetRotation(s.R) - a).norm(), 0.0, 1e-14);
+      CheckClose("3D radians: |AnglesFromRotation(R) - a|", (AnglesFromRotation(s.R) - a).norm(), 0.0, 1e-14);
    }
    {
       State s(3);
       s.Read(Json{{"angles_deg", {60, 10, 10}}});
       Vector a(3); a << 60, 10, 10;
       a *= EIGEN_PI/180;
-      CheckClose("3D angles_deg: |GetRotation(R) - a|", (GetRotation(s.R) - a).norm(), 0.0, 1e-14);
+      CheckClose("3D angles_deg: |AnglesFromRotation(R) - a|", (AnglesFromRotation(s.R) - a).norm(), 0.0, 1e-14);
    }
    {
       // 90 degrees pitch, with R(2,0) = -sin(pitch) rounded to just below -1
       Vector a(3); a << 0.3, EIGEN_PI/2, 0.2;
-      Matrix R = GetRotation(a);
+      Matrix R = RotationFromAngles(a);
       R(2,0) = -std::nextafter(1.0, 2.0);
-      const Vector b = GetRotation(R);
-      Check("3D GetRotation(R) at 90 deg pitch: finite", b.allFinite(), b[1], EIGEN_PI/2);
-      CheckClose("3D GetRotation(R) at 90 deg pitch: pitch = pi/2", b[1], EIGEN_PI/2, 1e-14);
+      const Vector b = AnglesFromRotation(R);
+      Check("3D AnglesFromRotation(R) at 90 deg pitch: finite", b.allFinite(), b[1], EIGEN_PI/2);
+      CheckClose("3D AnglesFromRotation(R) at 90 deg pitch: pitch = pi/2", b[1], EIGEN_PI/2, 1e-14);
    }
    {
       State s(2);
       s.Read(Json::object());
-      Check("2D no rotation given: theta has 1 component", s.theta.size() == 1, s.theta.size(), 1);
+      Check("2D no rotation given: angles has 1 component", s.angles.size() == 1, s.angles.size(), 1);
    }
 }
 
@@ -265,12 +267,12 @@ void AngleConvention()
    Rz << c3, -s3, 0,  s3, c3, 0,    0, 0, 1;
    Vector a(3); a << roll, pitch, yaw;
    CheckClose("3D angles: R = Rz(yaw) Ry(pitch) Rx(roll)",
-              (GetRotation(a) - Rz*Ry*Rx).norm(), 0.0, 1e-15);
+              (RotationFromAngles(a) - Rz*Ry*Rx).norm(), 0.0, 1e-15);
 
    // Heading 90 degrees and 10 degrees roll: the ship heels about its own
    // longitudinal axis (bow stays horizontal), it does not pitch
    a << 10*EIGEN_PI/180, 0, EIGEN_PI/2;
-   const Matrix R = GetRotation(a);
+   const Matrix R = RotationFromAngles(a);
    const Vector bow  = R*Eigen::Vector3d::UnitX();
    const Vector side = R*Eigen::Vector3d::UnitY();
    CheckClose("3D heading 90, roll 10: bow along world y",   bow[1], 1.0, 1e-15);
@@ -281,7 +283,7 @@ void AngleConvention()
    // bow up with z down (North-East-Down)
    a << 0, 0.1, 0;
    CheckClose("3D positive pitch: x-axis towards -z",
-              (GetRotation(a)*Eigen::Vector3d::UnitX())[2], -std::sin(0.1), 1e-15);
+              (RotationFromAngles(a)*Eigen::Vector3d::UnitX())[2], -std::sin(0.1), 1e-15);
 }
 
 //---------------------------------------------------------
@@ -349,7 +351,7 @@ void LinearLoad()
 
 //---------------------------------------------------------
 // Moment of forces with an arm, evaluated in the rotated
-// configuration: Load::Moment(R) = M + sum_i (R X_i) x f_i
+// configuration: Load::TotalMoment(R) = M + sum_i (R X_i) x f_i
 //---------------------------------------------------------
 void LoadMoment()
 {
@@ -371,12 +373,12 @@ void LoadMoment()
    {
       M += Moment(R*X.row(i).transpose(), f.row(i).transpose());
    }
-   CheckClose("3D Load::Moment(R) = M + sum (R X_i) x f_i", (L.Moment(R) - M).norm(), 0.0, 1e-13);
+   CheckClose("3D Load::TotalMoment(R) = M + sum (R X_i) x f_i", (L.TotalMoment(R) - M).norm(), 0.0, 1e-13);
 }
 
 //---------------------------------------------------------
 // Pendulum: a fixed force f = (0, -1) acting at arm X = (1, 0),
-// I = 1, so theta'' = -cos(theta). The moment depends on the
+// I = 1, so phi'' = -cos(phi), with phi the angle. The moment depends on the
 // unknown rotation; the scheme should be second order.
 // Reference by RK4 with a small time step.
 //---------------------------------------------------------
@@ -424,11 +426,11 @@ void Pendulum()
 }
 
 //---------------------------------------------------------
-// Body fixed rotational damping (Cr_body) versus global (Cr).
+// Rotational damping in body axes (Cr_body) versus world axes (Cr).
 // I0 = 1, body turned 90 degrees about z (body y-axis along
-// global -x), spinning about global x without moment. The spin
+// world -x), spinning about world x without moment. The spin
 // axis stays along body y, so w_x = w0 exp(-c t) with c the
-// body-y damping for Cr_body, or the global-x damping for Cr.
+// body-y damping for Cr_body, or the world-x damping for Cr.
 // Both given: their sum.
 //---------------------------------------------------------
 double SpinDecay(const Json &damping)
@@ -436,7 +438,7 @@ double SpinDecay(const Json &damping)
    Json j = Body(3);
    j["mass"] = 1.0;
    for (const auto &item: damping.items()) { j[item.key()] = item.value(); }
-   j["initial_condition"] = {{"w", {2.0, 0.0, 0.0}}, {"radians", {0.0, 0.0, EIGEN_PI/2}}};
+   j["initial_condition"] = {{"w", {2.0, 0.0, 0.0}}, {"angles_rad", {0.0, 0.0, EIGEN_PI/2}}};
    RigidBody rb(j);
    Run(rb, Vector::Zero(3), Vector::Zero(3), 0.01, 1.0);
    const Vector &w = rb.GetOldState().w;
@@ -456,7 +458,7 @@ void BodyDamping()
 
    CheckClose("3D Cr_body: w = w0 exp(-c_body_y t)  (discrete)",
               SpinDecay({{"Cr_body", diag}}), cn(3.0), 1e-12);
-   CheckClose("3D Cr (global): w = w0 exp(-c_global_x t)  (discrete)",
+   CheckClose("3D Cr (world axes): w = w0 exp(-c_world_x t)  (discrete)",
               SpinDecay({{"Cr", diag}}), cn(1.0), 1e-12);
    CheckClose("3D Cr + Cr_body: damping adds up  (discrete)",
               SpinDecay({{"Cr", half}, {"Cr_body", diag}}), cn(3.5), 1e-12);
@@ -477,13 +479,13 @@ void BodyDamping()
 }
 
 //---------------------------------------------------------
-// Body fixed rotational stiffness (Kr_body) versus global (Kr).
+// Rotational stiffness in body axes (Kr_body) versus world axes (Kr).
 // Static equilibrium under a moment M that is not along a
 // principal axis, reached with damping:
-//   global:      Kr theta = M                 (linear)
-//   body fixed:  R Kr_body R^T theta = M      (nonlinear)
-//   both:        (Kr + R Kr_body R^T) theta = M
-// with theta the rotation vector of R.
+//   world axes:  Kr rv = M                    (linear)
+//   body axes:   R Kr_body R^T rv = M         (nonlinear)
+//   both:        (Kr + R Kr_body R^T) rv = M
+// with rv the rotation vector of R.
 //---------------------------------------------------------
 Vector SpringEquilibrium(const Json &stiffness)
 {
@@ -506,19 +508,19 @@ void BodyStiffness()
       return Matrix(Eigen::AngleAxisd(th.norm(), Eigen::Vector3d(th.normalized())).toRotationMatrix());
    };
 
-   const Vector th_global = SpringEquilibrium({{"Kr", K}});
-   CheckClose("3D Kr (global): |Kr theta - M|", (K*th_global - M).norm(), 0.0, 1e-8);
+   const Vector th_world = SpringEquilibrium({{"Kr", K}});
+   CheckClose("3D Kr (world axes): |Kr rv - M|", (K*th_world - M).norm(), 0.0, 1e-8);
 
    const Vector th_body = SpringEquilibrium({{"Kr_body", K}});
    const Matrix R = rot(th_body);
-   CheckClose("3D Kr_body: |R Kr_body R^T theta - M|",
+   CheckClose("3D Kr_body: |R Kr_body R^T rv - M|",
               (R*K*R.transpose()*th_body - M).norm(), 0.0, 1e-8);
-   Check("3D Kr_body: differs from global answer",
-         (th_body - th_global).norm() > 1e-3, (th_body - th_global).norm(), 1e-3);
+   Check("3D Kr_body: differs from world-axes answer",
+         (th_body - th_world).norm() > 1e-3, (th_body - th_world).norm(), 1e-3);
 
    const Vector th_both = SpringEquilibrium({{"Kr", half}, {"Kr_body", half}});
    const Matrix Rb = rot(th_both);
-   CheckClose("3D Kr + Kr_body: |(Kr + R Kr_body R^T) theta - M|",
+   CheckClose("3D Kr + Kr_body: |(Kr + R Kr_body R^T) rv - M|",
               ((half + Rb*half*Rb.transpose())*th_both - M).norm(), 0.0, 1e-8);
 
    // 2D: rotation about the fixed z-axis, both are the same
@@ -553,13 +555,13 @@ void Convergence()
 
    RigidBody rb1(j);
    const StepInfo info1 = rb1.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3), 1);
-   Check("3D rotation iteration, iter_max = 1: reports failure", !info1.converged,
+   Check("3D rotation iteration, maxIterations = 1: reports failure", !info1.converged,
          info1.converged, 0);
 
    // A too large step (|w| dt = 4.9 rad) does not converge; half of it
    // does. This is what the adapter relies on when it halves the step.
    Json big = j;
-   big["theta_max"] = 100.0;
+   big["max_rotation_per_step"] = 100.0;
    big["initial_condition"] = {{"w", {0.5, 3.0, 0.5}}};
    RigidBody rb2(big);
    const StepInfo full = rb2.ComputeMotion(1.6, Vector::Zero(3), Vector::Zero(3));
@@ -569,27 +571,27 @@ void Convergence()
 }
 
 //---------------------------------------------------------
-// Adaptive time step: dt = min(dt, theta_max/|w|), so a step
-// rotates the body by at most theta_max
+// Adaptive time step: dt = min(dt, maxRotationPerStep/|w|), so a step
+// rotates the body by at most maxRotationPerStep
 //---------------------------------------------------------
 void TimeStep()
 {
    Json j = Body(3);
    j["dt"] = 1.0;
-   j["theta_max"] = 0.1;
+   j["max_rotation_per_step"] = 0.1;
    {
       RigidBody rb(j);
-      CheckClose("time step, w = 0: dt", rb.GetTimeStep(), 1.0, 0);
+      CheckClose("time step, w = 0: dt", rb.MaxTimeStep(), 1.0, 0);
    }
    j["initial_condition"] = {{"w", {0.0, 0.0, 2.0}}};
    RigidBody rb(j);
-   const double dt = rb.GetTimeStep();
-   CheckClose("time step, |w| = 2: theta_max/|w|", dt, 0.05, 1e-15);
+   const double dt = rb.MaxTimeStep();
+   CheckClose("time step, |w| = 2: maxRotationPerStep/|w|", dt, 0.05, 1e-15);
 
    const Matrix R0 = rb.GetOldState().R;
    rb.ComputeMotion(dt, Vector::Zero(3), Vector::Zero(3));
    const double angle = RotationVector(R0.transpose()*rb.GetNewState().R).norm();
-   Check("time step: rotation per step <= theta_max", angle <= 0.1, angle, 0.1);
+   Check("time step: rotation per step <= maxRotationPerStep", angle <= 0.1, angle, 0.1);
 }
 
 //---------------------------------------------------------
@@ -607,12 +609,12 @@ void Checkpoint()
    M << 0.3, -0.2, 0.1;
 
    Run(rb, F, M, 0.05, 0.5);               // Some history
-   rb.SaveOldState();
+   rb.SaveCheckpoint();
    const State saved = rb.GetOldState();
    Run(rb, F, M, 0.05, 0.25);
    const State first = rb.GetOldState();
 
-   rb.ReloadOldState();
+   rb.LoadCheckpoint();
    CheckClose("checkpoint: reload restores t",  rb.GetOldState().t - saved.t, 0, 0);
    CheckClose("checkpoint: reload restores R",  (rb.GetOldState().R - saved.R).norm(), 0, 0);
    CheckClose("checkpoint: reload restores w",  (rb.GetOldState().w - saved.w).norm(), 0, 0);
@@ -630,7 +632,7 @@ void Checkpoint()
 void StateIO()
 {
    Json j = Body(3);
-   j["initial_condition"] = {{"t", 5.0}, {"w", {0.3, -0.2, 1.0}}, {"radians", {0.1, 0.2, 0.3}}};
+   j["initial_condition"] = {{"t", 5.0}, {"w", {0.3, -0.2, 1.0}}, {"angles_rad", {0.1, 0.2, 0.3}}};
    RigidBody rb(j);
    CheckClose("initial_condition t: start time", rb.GetOldState().t, 5.0, 0);
    Run(rb, Vector::Constant(3, 1.0), Vector::Constant(3, 0.5), 0.1, 1.0);
@@ -642,7 +644,7 @@ void StateIO()
    s.Read(Json::parse(ss.str()), "round trip");
    const State &o = rb.GetOldState();
    const double diff = std::fabs(s.t - o.t) + (s.x - o.x).norm() + (s.v - o.v).norm() +
-                       (s.w - o.w).norm() + (s.R - o.R).norm() + (s.theta - o.theta).norm();
+                       (s.w - o.w).norm() + (s.R - o.R).norm() + (s.angles - o.angles).norm();
    CheckClose("PrintJson -> Read round trip", diff, 0, 1e-14);
 }
 
