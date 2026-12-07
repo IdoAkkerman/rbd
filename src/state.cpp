@@ -18,7 +18,6 @@
 
 #include <assert.h>
 #include <cmath>
-#include <fstream>
 
 #include "state.hpp"
 
@@ -32,7 +31,7 @@ Matrix GetRotation(const Vector &rad)
    Matrix R;
    if (rad.size() == 1)
    {
-      Resize(2,R);
+      R.setZero(2,2);
       R(0,0) = cos(rad[0]);
       R(0,1) = -sin(rad[0]);
       R(1,0) = -R(0,1);
@@ -42,21 +41,21 @@ Matrix GetRotation(const Vector &rad)
    {
       Matrix Zgamma, Ybeta, Xalpha;
 
-      Resize(3, Xalpha);
+      Xalpha.setZero(3,3);
       Xalpha(0,0) = 1.0;
       Xalpha(1,1) = cos(rad[0]);
       Xalpha(1,2) = -sin(rad[0]);
       Xalpha(2,1) = -Xalpha(1,2);
       Xalpha(2,2) = Xalpha(1,1);
 
-      Resize(3, Ybeta );
+      Ybeta.setZero(3,3);
       Ybeta(0,0) = cos(rad[1]);
       Ybeta(0,2) = sin(rad[1]);  // Flipped!!
       Ybeta(1,1) = 1.0;
       Ybeta(2,0) = -Ybeta(0,2);
       Ybeta(2,2) = Ybeta(0,0);
 
-      Resize(3, Zgamma);
+      Zgamma.setZero(3,3);
       Zgamma(0,0) = cos(rad[2]);
       Zgamma(0,1) = -sin(rad[2]);
       Zgamma(1,0) = -Zgamma(0,1);
@@ -75,7 +74,7 @@ Matrix GetRotation(const Vector &rad)
 
 Vector GetRotation(const Matrix &R)
 {
-   int dim = R.size1();
+   int dim = R.rows();
    Vector theta((dim*(dim-1))/2);
    if (dim == 2)
    {
@@ -122,17 +121,17 @@ void State::Initialize(int dim_)
    dim = dim_;
    rdim = (dim*(dim-1))/2;
    t = 0.0;
-   Resize(dim, x);
-   Resize(dim, v);
-   Resize(rdim, w);
-   Resize(rdim, theta);
-   Identity(dim, R);
-   Resize(dim, I);
+   x.setZero(dim);
+   v.setZero(dim);
+   w.setZero(rdim);
+   theta.setZero(rdim);
+   R.setIdentity(dim, dim);
+   I.setZero(dim, dim);
 }
 
-void State::SetInertiaTensor(Matrix &I0)
+void State::SetInertiaTensor(const Matrix &I0)
 {
-   assert(I0.size1() == rdim);
+   assert(I0.rows() == rdim);
 
    if (dim == 2)
    {
@@ -140,7 +139,7 @@ void State::SetInertiaTensor(Matrix &I0)
    }
    else if (dim == 3)
    {
-      I = R*I0*trans(R);
+      I = R*I0*R.transpose();
    }
    else
    {
@@ -151,20 +150,15 @@ void State::SetInertiaTensor(Matrix &I0)
 void State::CheckRotation(double tol) const
 {
    // Check rotation matrix
-   Matrix id = R*trans(R);
-   for (int i = 0; id.size1(); i++)
+   Matrix RRt = R*R.transpose();
+   double norm = (RRt - Matrix::Identity(dim, dim)).squaredNorm();
+   if (norm > tol)
    {
-      id(i,i) -= 1.0;
-   }
-   double Norm = FNorm(id);
-   if (Norm > tol)
-   {
-      std::cout<<" Norm = " << Norm<<std::endl;
+      std::cout<<" Norm = " << norm<<std::endl;
       std::cout<<" R = "; PrintMatrix(std::cout, R);
-      Matrix id = R*trans(R);
-      std::cout<<" R*R^t = "; PrintMatrix(std::cout, id);
+      std::cout<<" R*R^t = "; PrintMatrix(std::cout, RRt);
    }
-   assert(Norm < tol);
+   assert(norm < tol);
 }
 
 bool State::Equal(const State &org, double tol) const
@@ -178,12 +172,13 @@ bool State::Equal(const State &org, double tol) const
    Matrix dR = R - org.R;
    Vector dw = w - org.w;
 
-   bool check = (fabs(dt) < tol) &&
-                (Norm(dx) < tol) &&
-                (Norm(dv) < tol) &&
-                (Norm(dtheta) < tol) &&
-                (FNorm(dR) < tol) &&
-                (Norm(dw) < tol);
+   // Squared norms, as on main
+   bool check = (std::fabs(dt) < tol) &&
+                (dx.squaredNorm() < tol) &&
+                (dv.squaredNorm() < tol) &&
+                (dtheta.squaredNorm() < tol) &&
+                (dR.squaredNorm() < tol) &&
+                (dw.squaredNorm() < tol);
 
    if (!check)
    {
@@ -200,16 +195,8 @@ bool State::Equal(const State &org, double tol) const
 
 bool State::Read(std::string fileName, std::string stateName)
 {
-   std::ifstream file(fileName.c_str(), std::ifstream::binary);
-   if (!file)
-   {
-      std::cout<<"File "<<fileName<<" could not be opened!\n";
-      return false;
-   }
-
-   std::string  input(std::istreambuf_iterator<char>(file), {});
-   JsonValue data = boost::json::parse(input);
-   if (!data.as_object().if_contains(stateName))
+   Json data = ReadJsonFile(fileName);
+   if (!data.contains(stateName))
    {
       std::cout<<"Could not find "<<stateName<<" in file "<<fileName<<"\n";
       return false;
@@ -218,10 +205,10 @@ bool State::Read(std::string fileName, std::string stateName)
    return true;
 }
 
-void State::Read(JsonValue &data)
+void State::Read(const Json &data)
 {
    // Read state data -- zero if not defined
-   t = data.at("t").as_double();
+   t = data.value("t", 0.0);
 
    // Displacement
    ReadJson(data, "x", x);
@@ -233,33 +220,30 @@ void State::Read(JsonValue &data)
    ReadJson(data, "w", w);
 
    // Rotation matrix
-   if (data.as_object().if_contains("angles_deg"))
+   if (data.contains("angles_deg"))
    {
       ReadJson(data,"angles_deg",theta);
       assert(theta.size() == rdim);
-      for (double &d: theta)
-      {
-         d *= M_PI/180;
-      }
+      theta *= M_PI/180;
 
       R = GetRotation(theta);
    }
-   else if (data.as_object().if_contains("radians"))
+   else if (data.contains("radians"))
    {
       ReadJson(data,"radians", theta);
       assert(theta.size()  == rdim);
       R = GetRotation(theta);
    }
-   else if (data.as_object().if_contains("R"))
+   else if (data.contains("R"))
    {
       ReadJson(data,"R", R);
-      assert(R.size1() == dim);
+      assert(R.rows() == dim);
       theta = GetRotation(R);
    }
    else
    {
-      Resize(dim, theta);
-      Identity(dim, R);
+      theta.setZero(dim);
+      R.setIdentity(dim, dim);
    }
 
    // Rotation angles
@@ -279,19 +263,16 @@ void State::PrettyPrint(std::ostream &out) const
 
 void State::PrintJson(std::ostream &out) const
 {
-   JsonValue jv;
-  /* TBD  jv["t"] = t;
+   Json jv;
+   jv["t"] = t;
+   jv["x"] = x;
+   jv["v"] = v;
+   jv["theta"] = theta;
+   jv["R"] = R;
+   jv["w"] = w;
 
-   //  Json::json j;// = x;
-
-   jv["x"] = to_json(x);
-   jv["v"] = to_json(v);
-
-   jv["theta"] = to_json(theta);
-   jv["R"] = to_json(R);
-   jv["w"] = to_json(w);*/
-
-   out<<jv<<std::endl;
+   // dump() writes doubles with round-trip precision
+   out<<jv.dump(3)<<std::endl;
 }
 
 void State::PrintHeader( std::ostream &out) const

@@ -27,11 +27,30 @@ message(STATUS "Found precice config in: ${precice_DIR} (version ${precice_VERSI
 set(LIBRARIES "precice::precice")
 
 #-------------------------------------------------------------------------------
-# Add Boost
+# Add Eigen (header only; also a build requirement of preCICE itself)
+#   apt install libeigen3-dev
 #-------------------------------------------------------------------------------
-find_package(Boost REQUIRED COMPONENTS json)
-message(STATUS "Found Boost config in: ${Boost_DIR} (version ${Boost_VERSION})")
-list(APPEND LIBRARIES ${Boost_LIBRARIES} "Boost::headers")
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+message(STATUS "Found Eigen3 config in: ${Eigen3_DIR} (version ${Eigen3_VERSION})")
+
+#-------------------------------------------------------------------------------
+# Add nlohmann/json (header only)
+#   apt install nlohmann-json3-dev
+# If no installed version is found, it is downloaded at configure time.
+#-------------------------------------------------------------------------------
+find_package(nlohmann_json 3.10 QUIET)
+if (nlohmann_json_FOUND)
+  message(STATUS "Found nlohmann_json config in: ${nlohmann_json_DIR} (version ${nlohmann_json_VERSION})")
+else ()
+  message(STATUS "nlohmann_json not found: downloading it with FetchContent")
+  if (POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif ()
+  include(FetchContent)
+  FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+  FetchContent_MakeAvailable(json)
+endif ()
 
 #-------------------------------------------------------------------------------
 # Build executable

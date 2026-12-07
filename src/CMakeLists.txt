@@ -3,13 +3,16 @@
 #-------------------------------------------------------------------------------
 set(SOURCES
    linalg.cpp
+   io.cpp
    state.cpp
    rigid-body.cpp)
 
 set(HEADERS
    linalg.hpp
+   io.hpp
    state.hpp
    rigid-body.hpp)
 
 add_library(rbd ${SOURCES} ${HEADERS})
-target_link_libraries(rbd PRIVATE ${LIBRARIES})
+# Eigen and nlohmann_json types appear in the public headers, hence PUBLIC
+target_link_libraries(rbd PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json)

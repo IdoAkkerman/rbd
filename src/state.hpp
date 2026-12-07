@@ -18,7 +18,10 @@
 #ifndef RBD_STATE_HPP
 #define RBD_STATE_HPP
 
-#include "linalg.hpp"
+#include <iostream>
+#include <string>
+
+#include "io.hpp"
 
 Matrix GetRotation(const Vector &rad);
 Vector GetRotation(const Matrix &R);
@@ -42,11 +45,11 @@ public:
    State(const State &org);
 
    void Initialize(int dim_);
-   void SetInertiaTensor(Matrix &I0);
+   void SetInertiaTensor(const Matrix &I0);
    void CheckRotation(double tol = 1e-12) const;
    bool Equal(const State &org, double tol = 1e-12) const;
    bool Read(std::string fileName, std::string rbName);
-   void Read(JsonValue &data);
+   void Read(const Json &data);
    void PrettyPrint(std::ostream &out = std::cout) const;
    void PrintJson(std::ostream &out = std::cout) const;
    void PrintHeader(std::ostream &out) const;

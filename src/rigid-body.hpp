@@ -21,7 +21,6 @@
 #include <assert.h>
 #include <iostream>
 #include <cmath>
-#include <boost/json.hpp>
 
 #include "state.hpp"
 
@@ -52,13 +51,13 @@ private:
    State state_old, state_new;
 
    // Defacto contructor
-   void Construct(JsonValue &data);
+   void Construct(const Json &data);
 
 public:
    // Contructors
    RigidBody(std::string fileName, std::string rbName);
    RigidBody(std::string fileName);
-   RigidBody(JsonValue &data);
+   RigidBody(const Json &data);
 
    // Info
    int GetDimension() {return dim;};
@@ -72,7 +71,7 @@ public:
 
    // Time stepping routines
    double GetTimeStep();
-   void ComputeMotion(double dt, Vector &F, Vector &M,
+   void ComputeMotion(double dt, const Vector &F, const Vector &M,
                       int iter_max = 100,
                       double tol = 1e-8);
 

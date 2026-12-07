@@ -27,15 +27,16 @@
 
 using namespace precice;
 
+// Views on the Eigen storage (no copies). Matrices are
+// row-major, so the data is passed on row by row.
 ::precice::span<double> to_span(Vector &v)
 {
-   return {&v[0], v.size()};
+   return {v.data(), static_cast<std::size_t>(v.size())};
 }
 
 ::precice::span<double> to_span(Matrix &m)
 {
-   Vector tmp = to_Vector(m);
-   return to_span(tmp);
+   return {m.data(), static_cast<std::size_t>(m.size())};
 }
 
 //=========================================================

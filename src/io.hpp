@@ -1,0 +1,67 @@
+/*
+* RBD Rigid body dynamics adaptor for precice
+* Copyright (C) 2025  I.Akkerman@tudelft.nl
+*
+* This program is free software: you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation, either version 3 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+#ifndef RBD_IO_HPP
+#define RBD_IO_HPP
+
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "linalg.hpp"
+
+using Json = nlohmann::json;
+
+//=========================================================
+// Json <-> Vector / Matrix conversion
+//
+// These specialisations hook into nlohmann's conversion
+// machinery, so one can simply write
+//    Matrix m = j.get<Matrix>();   Json j = m;
+//
+//   Vector : [a, b, c]
+//   Matrix : [[a, b], [c, d]]   (rows; a flat square array
+//                                [a, b, c, d] is accepted too)
+//=========================================================
+namespace nlohmann
+{
+template <>
+struct adl_serializer<Vector>
+{
+   static void to_json(json &j, const Vector &v);
+   static void from_json(const json &j, Vector &v);
+};
+
+template <>
+struct adl_serializer<Matrix>
+{
+   static void to_json(json &j, const Matrix &m);
+   static void from_json(const json &j, Matrix &m);
+};
+}
+
+//=========================================================
+// Helpers
+//=========================================================
+// Parse a json file; aborts with a message if it cannot be read
+Json ReadJsonFile(const std::string &fileName);
+
+// Set v / m from j[key] if the key exists; leave untouched otherwise
+void ReadJson(const Json &j, const char *key, Vector &v);
+void ReadJson(const Json &j, const char *key, Matrix &m);
+
+#endif

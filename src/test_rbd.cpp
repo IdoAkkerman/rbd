@@ -43,13 +43,9 @@ int main(int argc, char **argv)
    RigidBody rb(fileName, "rigid_body");
    rb.SetVerbose();
 
-   Vector forces;
-   Resize(rb.GetDimension(), forces);
-   for (int i = 0; i <forces.size(); i++) { forces[i] = i+1; }
-
-   Vector moments;
-   Resize(rb.GetRDimension(), moments);
-   for (int i = 0; i <moments.size(); i++) { moments[i] = i+1; }
+   // F = [1, 2, ...], M = [1, 2, ...]
+   Vector forces  = Vector::LinSpaced(rb.GetDimension(),  1, rb.GetDimension());
+   Vector moments = Vector::LinSpaced(rb.GetRDimension(), 1, rb.GetRDimension());
 
    std::fstream fs;
    fs.open ("output.txt", std::fstream::out);

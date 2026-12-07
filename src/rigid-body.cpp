@@ -21,56 +21,47 @@
 #include <sstream>
 #include <fstream>
 #include <cmath>
-//#include <json/json.h>
 
 #include "state.hpp"
 #include "rigid-body.hpp"
 
 // Defacto Constructor
-void RigidBody::Construct(JsonValue &data)
+void RigidBody::Construct(const Json &data)
 {
    // Read object data
-   dim = data.at("dimension").as_int64();
+   dim = data.at("dimension").get<int>();
    rdim = (dim*(dim-1))/2;
 
    // Translational parameters
-   m = data.at("mass").as_double();
+   m = data.at("mass").get<double>();
 
-   Resize(dim, Ct);
+   Ct.setZero(dim, dim);
    ReadJson(data,"Ct",Ct);
 
-   Resize(dim, Kt);
+   Kt.setZero(dim, dim);
    ReadJson(data,"Kt",Kt);
 
    // Rotational parameters
    ReadJson(data,"I0",I0);
    PrintMatrix(std::cout, I0);
-   assert(I0.size1() == rdim);
+   assert(I0.rows() == rdim);
    assert(isSPD(I0));
 
-   Resize(rdim, Cr);
+   Cr.setZero(rdim, rdim);
    ReadJson(data,"Cr",Cr);
 
-   Resize(dim, Kr);
+   Kr.setZero(dim, dim);
    ReadJson(data,"Kr",Kr);
 
    // Integration parameters
-   dt_max = 9999999.0;
-   if (data.as_object().if_contains("dt"))
-   {
-       dt_max = data.at("dt").as_double();
-   }
-   theta_max = 0.5;
-   if (data.as_object().if_contains("theta_max"))
-   {
-      theta_max = data.at("theta_max").as_double();
-   }
+   dt_max    = data.value("dt", 9999999.0);
+   theta_max = data.value("theta_max", 0.5);
 
    // Initialize states
    state_new.Initialize(dim);
    state_old.Initialize(dim);
 
-   if (data.as_object().if_contains("initial_condition"))
+   if (data.contains("initial_condition"))
    {
       state_old.Read(data.at("initial_condition"));
    }
@@ -81,33 +72,17 @@ void RigidBody::Construct(JsonValue &data)
 // Constructor
 RigidBody::RigidBody(std::string fileName, std::string rbName)
 {
-   std::ifstream file(fileName.c_str(), std::ifstream::binary);
-   if (!file)
-   {
-      std::cout<<"File "<<fileName<<" could not be opened!\n";
-      abort();
-   }
-   JsonValue data;
-   file >> data;
-   Construct(data.at(rbName));
+   Construct(ReadJsonFile(fileName).at(rbName));
 }
 
 // Constructor
 RigidBody::RigidBody(std::string fileName)
 {
-   std::ifstream file(fileName.c_str(), std::ifstream::binary);
-   if (!file)
-   {
-      std::cout<<"File "<<fileName<<" could not be opened!\n";
-      abort();
-   }
-   JsonValue data;
-   file >> data;
-   Construct(data);
+   Construct(ReadJsonFile(fileName));
 }
 
 // Constructor
-RigidBody::RigidBody(JsonValue &data)
+RigidBody::RigidBody(const Json &data)
 {
    Construct(data);
 }
@@ -128,64 +103,43 @@ void RigidBody::Print(std::ostream &out)
 
 double RigidBody::GetTimeStep()
 {
-   return std::fmin(dt_max, theta_max/sqrt(Norm(state_old.w) + 1e-24));
+   return std::fmin(dt_max, theta_max/std::sqrt(state_old.w.squaredNorm() + 1e-24));
 };
 
 // Time integration routine
-void RigidBody::ComputeMotion(double dt, Vector &F, Vector &M,
+void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
                               int iter_max, double tol)
 {
    state_new.t =  state_old.t + dt;
 
-   Vector F2(2*dim);
+   Vector F2 = Vector::Zero(2*dim);
+   F2.head(dim) = F.head(dim);
 
-   for (int i = 0; i < dim; i++)
-   {
-      F2[i] = F[i];
-   }
-
-   Matrix eye;
-   Identity(dim, eye);
+   const Matrix eye = Matrix::Identity(dim, dim);
    if (dt != dt_A)
    {
       dt_A = dt;
 
-      Matrix Mt;
-      Resize(dim, Mt);
-      for (int i = 0; i < dim; i++)
-      {
-         Mt(i,i) = m;
-      }
+      const Matrix Mt = m*eye;
 
-      Matrix A1;
-      Resize(2*dim, A1);
-      SetBlock(A1,0,0,Mt + 0.5*dt*Ct);
-      SetBlock(A1,0,1, 0.5*dt*Kt);
-      SetBlock(A1,1,0,-0.5*dt*eye);
-      SetBlock(A1,1,1,eye);
+      // Block system for [v; x]
+      Matrix A1(2*dim, 2*dim);
+      A1 << Mt + 0.5*dt*Ct,  0.5*dt*Kt,
+           -0.5*dt*eye,      eye;
 
-      Resize(2*dim, A0);
-      SetBlock(A0,0,0,Mt - 0.5*dt*Ct);
-      SetBlock(A0,0,1,-0.5*dt*Kt);
-      SetBlock(A0,1,0, 0.5*dt*eye);
-      SetBlock(A0,1,1,eye);
+      A0.resize(2*dim, 2*dim);
+      A0 << Mt - 0.5*dt*Ct, -0.5*dt*Kt,
+            0.5*dt*eye,      eye;
 
       A1_inv = Inverse(A1);
    }
 
    Vector xv0(2*dim);
-   for (int j = 0; j < dim; j++)
-   {
-      xv0[j] = state_old.v[j];
-      xv0[j + dim] = state_old.x[j];
-   }
+   xv0 << state_old.v, state_old.x;
 
    Vector xv = A1_inv*(F2 + A0*xv0);
-   for (int j = 0; j < dim; j++)
-   {
-      state_new.v[j] = xv[j];
-      state_new.x[j] = xv[j + dim];
-   }
+   state_new.v = xv.head(dim);
+   state_new.x = xv.tail(dim);
 
    for (iter = 0; iter < iter_max; iter++)
    {
@@ -207,7 +161,7 @@ void RigidBody::ComputeMotion(double dt, Vector &F, Vector &M,
 
       Matrix Rn= Qm_inv*Qp*state_old.R;
 
-      double norm = FNorm(state_new.R - Rn);
+      double norm = (state_new.R - Rn).squaredNorm();   // as on main
       state_new.R =  Rn;
 
       if (norm < tol) { break; }
@@ -216,6 +170,6 @@ void RigidBody::ComputeMotion(double dt, Vector &F, Vector &M,
    if (verbose)
    {
       std::cout<<"iter = "<<iter<<std::endl;
-      std::cout<<"dtheta = "<<dt*sqrt(Norm(state_new.w)) <<std::endl;
+      std::cout<<"dtheta = "<<dt*state_new.w.norm() <<std::endl;
    }
 }

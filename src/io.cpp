@@ -1,0 +1,118 @@
+/*
+* RBD Rigid body dynamics adaptor for precice
+* Copyright (C) 2025  I.Akkerman@tudelft.nl
+*
+* This program is free software: you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation, either version 3 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
+#include <vector>
+
+#include "io.hpp"
+
+namespace nlohmann
+{
+//=========================================================
+// Vector
+//=========================================================
+void adl_serializer<Vector>::to_json(json &j, const Vector &v)
+{
+   j = std::vector<double>(v.data(), v.data() + v.size());
+}
+
+void adl_serializer<Vector>::from_json(const json &j, Vector &v)
+{
+   const auto tmp = j.get<std::vector<double>>();
+   v = Eigen::Map<const Vector>(tmp.data(), tmp.size());
+}
+
+//=========================================================
+// Matrix
+//=========================================================
+void adl_serializer<Matrix>::to_json(json &j, const Matrix &m)
+{
+   j = json::array();
+   for (Eigen::Index i = 0; i < m.rows(); i++)
+   {
+      j.push_back(Vector(m.row(i).transpose()));
+   }
+}
+
+void adl_serializer<Matrix>::from_json(const json &j, Matrix &m)
+{
+   if (!j.is_array() || j.empty())
+   {
+      throw std::invalid_argument("matrix must be a non-empty json array");
+   }
+
+   if (j.front().is_array())
+   {
+      // Nested rows: [[a, b], [c, d]]
+      const auto rows = j.get<std::vector<std::vector<double>>>();
+      const std::size_t n = rows.size();
+      m.resize(n, rows[0].size());
+      for (std::size_t i = 0; i < n; i++)
+      {
+         if (rows[i].size() != rows[0].size())
+         {
+            throw std::invalid_argument("matrix rows differ in length");
+         }
+         for (std::size_t k = 0; k < rows[i].size(); k++)
+         {
+            m(i, k) = rows[i][k];
+         }
+      }
+   }
+   else
+   {
+      // Flat square: [a, b, c, d]
+      const auto flat = j.get<std::vector<double>>();
+      const auto n = static_cast<Eigen::Index>(std::lround(std::sqrt(flat.size())));
+      if (static_cast<std::size_t>(n*n) != flat.size())
+      {
+         throw std::invalid_argument("flat matrix is not square");
+      }
+      m = Eigen::Map<const Matrix>(flat.data(), n, n);
+   }
+}
+}
+
+//=========================================================
+// Read a complete json file
+//=========================================================
+Json ReadJsonFile(const std::string &fileName)
+{
+   std::ifstream file(fileName);
+   if (!file)
+   {
+      std::cerr<<"File "<<fileName<<" could not be opened!\n";
+      std::abort();
+   }
+   return Json::parse(file);
+}
+
+//=========================================================
+// Read optional entries
+//=========================================================
+void ReadJson(const Json &j, const char *key, Vector &v)
+{
+   if (j.contains(key)) { j.at(key).get_to(v); }
+}
+
+void ReadJson(const Json &j, const char *key, Matrix &m)
+{
+   if (j.contains(key)) { j.at(key).get_to(m); }
+}
