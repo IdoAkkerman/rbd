@@ -375,6 +375,117 @@ void Pendulum()
 }
 
 //---------------------------------------------------------
+// Body fixed rotational damping (Cr_body) versus global (Cr).
+// I0 = 1, body turned 90 degrees about z (body y-axis along
+// global -x), spinning about global x without moment. The spin
+// axis stays along body y, so w_x = w0 exp(-c t) with c the
+// body-y damping for Cr_body, or the global-x damping for Cr.
+// Both given: their sum.
+//---------------------------------------------------------
+double SpinDecay(const Json &damping)
+{
+   Json j = Body(3);
+   j["mass"] = 1.0;
+   for (const auto &item: damping.items()) { j[item.key()] = item.value(); }
+   j["initial_condition"] = {{"w", {2.0, 0.0, 0.0}}, {"radians", {0.0, 0.0, M_PI/2}}};
+   RigidBody rb(j);
+   Run(rb, Vector::Zero(3), Vector::Zero(3), 0.01, 1.0);
+   const Vector &w = rb.GetOldState().w;
+   if (w.tail(2).norm() > 1e-12) { return -1; }   // spin axis must not change
+   return w[0];
+}
+
+void BodyDamping()
+{
+   const Json diag = Matrix(Eigen::Vector3d(1, 3, 5).asDiagonal());
+   const Json half = Matrix(Eigen::Vector3d(0.5, 0, 0).asDiagonal());
+
+   // Crank-Nicolson solution of w' = -c w (100 steps of 0.01), which
+   // is the exponential w0 exp(-c t) up to O(dt^2)
+   auto cn = [](double c) { const double a = 0.01*c;
+                            return 2*std::pow((1 - a/2)/(1 + a/2), 100); };
+
+   CheckClose("3D Cr_body: w = w0 exp(-c_body_y t)  (discrete)",
+              SpinDecay({{"Cr_body", diag}}), cn(3.0), 1e-12);
+   CheckClose("3D Cr (global): w = w0 exp(-c_global_x t)  (discrete)",
+              SpinDecay({{"Cr", diag}}), cn(1.0), 1e-12);
+   CheckClose("3D Cr + Cr_body: damping adds up  (discrete)",
+              SpinDecay({{"Cr", half}, {"Cr_body", diag}}), cn(3.5), 1e-12);
+   CheckClose("3D Cr_body: close to w0 exp(-c_body_y t)",
+              SpinDecay({{"Cr_body", diag}}), 2*std::exp(-3.0), 1e-4);
+
+   // 2D: rotation about the fixed z-axis, both are the same
+   auto spin2D = [](const char *key)
+   {
+      Json j = Body(2);
+      j[key] = Matrix(Matrix::Constant(1, 1, 2.0));
+      j["initial_condition"] = {{"w", {1.0}}};
+      RigidBody rb(j);
+      Run(rb, Vector::Zero(2), Vector::Zero(1), 0.01, 1.0);
+      return rb.GetOldState().w[0];
+   };
+   CheckClose("2D Cr_body = Cr", spin2D("Cr_body") - spin2D("Cr"), 0.0, 0.0);
+}
+
+//---------------------------------------------------------
+// Body fixed rotational stiffness (Kr_body) versus global (Kr).
+// Static equilibrium under a moment M that is not along a
+// principal axis, reached with damping:
+//   global:      Kr theta = M                 (linear)
+//   body fixed:  R Kr_body R^T theta = M      (nonlinear)
+//   both:        (Kr + R Kr_body R^T) theta = M
+// with theta the rotation vector of R.
+//---------------------------------------------------------
+Vector SpringEquilibrium(const Json &stiffness)
+{
+   Json j = Body(3);
+   for (const auto &item: stiffness.items()) { j[item.key()] = item.value(); }
+   j["Cr"] = Matrix(Eigen::Vector3d(20, 28, 35).asDiagonal());
+   RigidBody rb(j);
+   Vector M(3); M << 10, 20, 30;
+   Run(rb, Vector::Zero(3), M, 0.01, 10.0);
+   return RotationVector(rb.GetOldState().R);
+}
+
+void BodyStiffness()
+{
+   const Matrix K = Eigen::Vector3d(100, 200, 300).asDiagonal();
+   const Matrix half = 0.5*K;
+   Vector M(3); M << 10, 20, 30;
+   auto rot = [](const Vector &th)
+   {
+      return Matrix(Eigen::AngleAxisd(th.norm(), Eigen::Vector3d(th.normalized())).toRotationMatrix());
+   };
+
+   const Vector th_global = SpringEquilibrium({{"Kr", K}});
+   CheckClose("3D Kr (global): |Kr theta - M|", (K*th_global - M).norm(), 0.0, 1e-8);
+
+   const Vector th_body = SpringEquilibrium({{"Kr_body", K}});
+   const Matrix R = rot(th_body);
+   CheckClose("3D Kr_body: |R Kr_body R^T theta - M|",
+              (R*K*R.transpose()*th_body - M).norm(), 0.0, 1e-8);
+   Check("3D Kr_body: differs from global answer",
+         (th_body - th_global).norm() > 1e-3, (th_body - th_global).norm(), 1e-3);
+
+   const Vector th_both = SpringEquilibrium({{"Kr", half}, {"Kr_body", half}});
+   const Matrix Rb = rot(th_both);
+   CheckClose("3D Kr + Kr_body: |(Kr + R Kr_body R^T) theta - M|",
+              ((half + Rb*half*Rb.transpose())*th_both - M).norm(), 0.0, 1e-8);
+
+   // 2D: rotation about the fixed z-axis, both are the same
+   auto spring2D = [](const char *key)
+   {
+      Json j = Body(2);
+      j[key] = Matrix(Matrix::Constant(1, 1, 100.0));
+      j["Cr"] = Matrix(Matrix::Constant(1, 1, 20.0));
+      RigidBody rb(j);
+      Run(rb, Vector::Zero(2), Vector::Constant(1, 1.0), 0.01, 2.0);
+      return RotationVector(rb.GetOldState().R)[0];
+   };
+   CheckClose("2D Kr_body = Kr", spring2D("Kr_body") - spring2D("Kr"), 0.0, 0.0);
+}
+
+//---------------------------------------------------------
 // Rotation iteration: converges well within the default number
 // of iterations, and reports failure when it cannot converge
 //---------------------------------------------------------
@@ -410,6 +521,8 @@ int main()
    LoadMoment();
    Pendulum();
    Convergence();
+   BodyDamping();
+   BodyStiffness();
 
    std::printf("\n%d failure(s)\n", failures);
    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

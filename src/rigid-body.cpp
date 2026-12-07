@@ -82,7 +82,7 @@ double ReadPositive(const Json &data, const char *key, double def)
 //=========================================================
 void RigidBody::Construct(const Json &data)
 {
-   CheckKeys(data, {"dimension", "mass", "Ct", "Kt", "I0", "Cr", "Kr",
+   CheckKeys(data, {"dimension", "mass", "Ct", "Kt", "I0", "Cr", "Cr_body", "Kr", "Kr_body",
                     "dt", "theta_max", "initial_condition"}, "rigid_body");
 
    // Read object data
@@ -104,11 +104,15 @@ void RigidBody::Construct(const Json &data)
    ReadSquare(data, "I0", rdim, I0);
    Require(isSPD(I0), "I0 should be symmetric positive definite");
 
+   // Rotational damping: in global axes (Cr) and/or in body axes (Cr_body)
    ReadSquare(data, "Cr", rdim, Cr);
+   ReadSquare(data, "Cr_body", rdim, Cr_body);
 
    // Rotational stiffness, acting on the rotation vector
-   hasKr = data.contains("Kr");
+   // in global axes (Kr) and/or in body axes (Kr_body)
+   hasKr = data.contains("Kr") || data.contains("Kr_body");
    ReadSquare(data, "Kr", rdim, Kr);
+   ReadSquare(data, "Kr_body", rdim, Kr_body);
 
    // Integration parameters
    dt_max    = ReadPositive(data, "dt", 9999999.0);
@@ -155,7 +159,23 @@ void RigidBody::Print(std::ostream &out)
 
    PrintMatrix(out, I0, "I0");
    PrintMatrix(out, Cr, "Cr");
+   PrintMatrix(out, Cr_body, "Cr_body");
    PrintMatrix(out, Kr, "Kr");
+   PrintMatrix(out, Kr_body, "Kr_body");
+}
+
+Matrix RigidBody::Damping(const Matrix &R) const
+{
+   // In 2D the rotation is about the fixed z-axis: both are the same
+   if (dim == 2) { return Cr + Cr_body; }
+   return Cr + R*Cr_body*R.transpose();
+}
+
+Matrix RigidBody::Stiffness(const Matrix &R) const
+{
+   // In 2D the rotation is about the fixed z-axis: both are the same
+   if (dim == 2) { return Kr + Kr_body; }
+   return Kr + R*Kr_body*R.transpose();
 }
 
 double RigidBody::GetTimeStep()
@@ -224,23 +244,25 @@ bool RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
    // Moments at the start of the time step
    const Vector rv_old = RotationVector(state_old.R);
    const Vector M_old  = L0.Moment(state_old.R);
+   const Matrix C_old  = Damping(state_old.R);
+   const Vector S_old  = hasKr ? Vector(Stiffness(state_old.R)*rv_old) : Vector();
 
    bool converged = false;
    for (iter = 0; iter < iter_max; iter++)
    {
       state_new.SetInertiaTensor(I0);
-      Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Cr);
+      Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Damping(state_new.R));
 
       // Average moment over the time step (trapezoidal rule), the
       // moment at the end evaluated in the current estimate of R
       Vector M_mod = 0.5*(M_old + L1.Moment(state_new.R));
       if (hasKr)
       {
-         // Spring moment -Kr*theta on the rotation vector
-         M_mod -= 0.5*Kr*(rv_old + RotationVector(state_new.R));
+         // Spring moment -K(R) theta on the rotation vector theta
+         M_mod -= 0.5*(S_old + Stiffness(state_new.R)*RotationVector(state_new.R));
       }
 
-      state_new.w =  I_inv*((state_old.I - (0.5*dt)*Cr)*state_old.w + dt*M_mod);
+      state_new.w =  I_inv*((state_old.I - (0.5*dt)*C_old)*state_old.w + dt*M_mod);
 
       Matrix Q = Skew(0.5*(state_new.w+state_old.w));
       Matrix Qp = eye + (dt/2)*Q;

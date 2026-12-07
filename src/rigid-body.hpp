@@ -60,7 +60,11 @@ private:
    double m;           // Mass
    Matrix Ct, Kt;      // Translational damping and stiffness matrices
    Matrix I0;          // Mass moment of inertia tensor
-   Matrix Cr, Kr;      // Rotational damping and stiffness matrices
+   Matrix Cr, Kr;      // Rotational damping and stiffness matrices (global axes)
+   Matrix Cr_body;     // Rotational damping in body axes (turns with the body,
+                       // e.g. hydrodynamic damping)
+   Matrix Kr_body;     // Rotational stiffness in body axes (turns with the body,
+                       // e.g. hydrostatic restoring moment)
    bool hasKr = false;
 
    Matrix A1_inv,A0;   // Translational amplification matrix
@@ -77,6 +81,14 @@ private:
 
    // Defacto contructor
    void Construct(const Json &data);
+
+   // Total rotational damping in the configuration with rotation R:
+   // Cr + R Cr_body R^T
+   Matrix Damping(const Matrix &R) const;
+
+   // Total rotational stiffness in the configuration with rotation R:
+   // Kr + R Kr_body R^T, acting on the rotation vector
+   Matrix Stiffness(const Matrix &R) const;
 
 public:
    // Contructors (throw std::invalid_argument for invalid input)
