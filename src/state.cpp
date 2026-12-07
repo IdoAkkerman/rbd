@@ -23,8 +23,10 @@
 
 //=========================================================
 // Convert the angles to a rotation matrix
-// Using the Tait-Bryan version of the Euler-angels
-// Specifically the nautical or Cardan angles
+//   2D: counter-clockwise angle
+//   3D: Tait-Bryan angles [a, b, c], R = Rx(a) Ry(b) Rz(c)
+// GetRotation(R) is the inverse of GetRotation(angles)
+// (in 3D for |b| < pi/2).
 //=========================================================
 Matrix GetRotation(const Vector &rad)
 {
@@ -78,14 +80,13 @@ Vector GetRotation(const Matrix &R)
    Vector theta((dim*(dim-1))/2);
    if (dim == 2)
    {
-      theta[0] = atan(-R(1,0)/R(1,1));
+      theta[0] = std::atan2(R(1,0), R(0,0));
    }
    else if (dim == 3)
    {
       theta[0] = atan2(-R(1,2),R(2,2));
       theta[1] = asin(R(0,2));
       theta[2] = atan2(-R(0,1),R(0,0));
-      if (fabs(theta[1]) > 1.5) { std::cout<<" "<<std::endl; }
    }
    else
    {
@@ -229,7 +230,7 @@ void State::Read(const Json &data)
    }
    else
    {
-      theta.setZero(dim);
+      theta.setZero(rdim);
       R.setIdentity(dim, dim);
    }
 

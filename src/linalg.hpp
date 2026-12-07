@@ -51,12 +51,13 @@ Matrix Inverse(const Matrix &A);
 // Moment of force f acting at arm r, defined as the dual of Skew:
 //    Moment(r, f) . w  ==  f . (Skew(w) r)    for all w
 // so that it is energy consistent with the rotation update.
-// In 3D this is the usual r x f.
+// This is the usual r x f (in 2D its z-component).
 Vector Moment(const Vector &r, const Vector &f);
 
 // Rotation vector (axis * angle) of the rotation matrix R, in the
 // same convention as Skew, i.e. R = exp(Skew(RotationVector(R))).
-// 2D: 1 component, 3D: 3 components.
+// 2D: 1 component, 3D: 3 components. The angle is in [0, pi]
+// (3D) or (-pi, pi] (2D), so it jumps when passing half a turn.
 Vector RotationVector(const Matrix &R);
 
 //=========================================================

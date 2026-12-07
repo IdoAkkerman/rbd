@@ -36,7 +36,7 @@ public:
    double t = -1.0;
    Vector x,v;     // Displacement & Velocity;
    Matrix R;       // Rotation matrix
-   Vector theta;   // Rotation angels
+   Vector theta;   // Rotation angles, derived from R (see GetRotation)
    Vector w;       // Angular velocity
    Matrix I;       // Inertia tensor --> in current configuration
 

@@ -65,10 +65,15 @@ add_executable(test_rbd src/test_rbd.cpp)
 target_link_libraries(test_rbd PRIVATE rbd)
 install(TARGETS test_rbd DESTINATION bin)
 
+# Tests against exact solutions
+add_executable(test_exact src/test_exact.cpp)
+target_link_libraries(test_exact PRIVATE rbd)
+
 #-------------------------------------------------------------------------------
-# Add examples
+# Tests and examples
 #-------------------------------------------------------------------------------
 enable_testing()
+add_test(NAME exact COMMAND $<TARGET_FILE:test_exact>)
 add_subdirectory(examples)
 
 

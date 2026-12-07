@@ -47,8 +47,11 @@ void RigidBody::Construct(const Json &data)
    Cr.setZero(rdim, rdim);
    ReadJson(data,"Cr",Cr);
 
-   Kr.setZero(dim, dim);
+   // Rotational stiffness, acting on the rotation vector
+   hasKr = data.contains("Kr");
+   Kr.setZero(rdim, rdim);
    ReadJson(data,"Kr",Kr);
+   assert(Kr.rows() == rdim && Kr.cols() == rdim);
 
    // Integration parameters
    dt_max    = data.value("dt", 9999999.0);
@@ -112,8 +115,9 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
    state_new = state_old;
    state_new.t = state_old.t + dt;
 
+   // Crank-Nicolson in momentum form: the load enters as impulse F*dt
    Vector F2 = Vector::Zero(2*dim);
-   F2.head(dim) = F.head(dim);
+   F2.head(dim) = dt*F.head(dim);
 
    const Matrix eye = Matrix::Identity(dim, dim);
    if (dt != dt_A)
@@ -141,6 +145,7 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
    state_new.v = xv.head(dim);
    state_new.x = xv.tail(dim);
 
+   const Vector rv_old = RotationVector(state_old.R);
    for (iter = 0; iter < iter_max; iter++)
    {
       state_new.SetInertiaTensor(I0);
@@ -148,10 +153,9 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
       Vector M_mod = M;
       if (hasKr)
       {
-         state_new.theta = GetRotation(state_new.R);
-         M_mod = M - 0.5*Kr*(state_old.theta + state_new.theta);
+         // Spring moment -Kr*theta on the rotation vector (trapezoidal)
+         M_mod = M - 0.5*Kr*(rv_old + RotationVector(state_new.R));
       }
-      Vector test = state_old.w + dt*M_mod;
 
       state_new.w =  I_inv*((state_old.I - (0.5*dt)*Cr)*state_old.w + dt*M_mod);
 
@@ -166,7 +170,8 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
 
       if (norm < tol) { break; }
    }
-   if (hasKr) { state_new.theta = GetRotation(state_new.R); }
+   // Angles for output
+   state_new.theta = GetRotation(state_new.R);
    if (verbose)
    {
       std::cout<<"iter = "<<iter<<std::endl;

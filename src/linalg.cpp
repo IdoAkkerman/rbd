@@ -46,9 +46,10 @@ bool isSPD(const Matrix &A, double tol)
 }
 
 //=========================================================
-// Generate the skew matrix from a vector
-//   2D: w (1 component)  -> 2x2
-//   3D: w (3 components) -> 3x3, such that Skew(w)*a = w x a
+// Generate the skew matrix from a vector, such that
+// Skew(w)*a = w x a (positive rotation is counter-clockwise)
+//   2D: w (1 component, about z) -> 2x2
+//   3D: w (3 components)         -> 3x3
 //=========================================================
 Matrix Skew(const Vector &v)
 {
@@ -57,8 +58,8 @@ Matrix Skew(const Vector &v)
    if (v.size() == 1)
    {
       sk.setZero(2, 2);
-      sk(0,1) =  v[0];
-      sk(1,0) = -v[0];
+      sk(0,1) = -v[0];
+      sk(1,0) =  v[0];
    }
    else if (v.size() == 3)
    {
@@ -90,9 +91,9 @@ Vector Moment(const Vector &r, const Vector &f)
    Vector M;
    if (r.size() == 2)
    {
-      // f . (Skew(w) r) = w (f_x r_y - f_y r_x)
+      // f . (Skew(w) r) = w (r_x f_y - r_y f_x), i.e. (r x f)_z
       M.resize(1);
-      M[0] = f[0]*r[1] - f[1]*r[0];
+      M[0] = r[0]*f[1] - r[1]*f[0];
    }
    else if (r.size() == 3)
    {
@@ -114,9 +115,9 @@ Vector RotationVector(const Matrix &R)
    Vector theta;
    if (R.rows() == 2)
    {
-      // Skew(w) = [0 w; -w 0]  ->  R = [c s; -s c]
+      // R = [c -s; s c]
       theta.resize(1);
-      theta[0] = std::atan2(R(0,1), R(0,0));
+      theta[0] = std::atan2(R(1,0), R(0,0));
    }
    else if (R.rows() == 3)
    {
