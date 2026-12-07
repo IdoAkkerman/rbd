@@ -18,6 +18,7 @@
 
 #include <assert.h>
 #include <cmath>
+#include <stdexcept>
 
 #include "state.hpp"
 
@@ -189,12 +190,23 @@ bool State::Read(std::string fileName, std::string stateName)
       std::cout<<"Could not find "<<stateName<<" in file "<<fileName<<"\n";
       return false;
    } 
-   Read(data.at(stateName));
+   Read(data.at(stateName), stateName);
    return true;
 }
 
-void State::Read(const Json &data)
+void State::Read(const Json &data, const std::string &context)
 {
+   CheckKeys(data, {"t", "x", "v", "w", "angles_deg", "radians", "R"}, context);
+
+   // The rotation can be specified in one way only
+   const int nRotations = data.contains("angles_deg") + data.contains("radians") +
+                          data.contains("R");
+   if (nRotations > 1)
+   {
+      throw std::invalid_argument("\"" + context + "\" specifies the rotation more "
+                                  "than once: use one of angles_deg, radians, R");
+   }
+
    // Read state data -- zero if not defined
    t = data.value("t", 0.0);
 
@@ -233,10 +245,7 @@ void State::Read(const Json &data)
       theta.setZero(rdim);
       R.setIdentity(dim, dim);
    }
-
-   // Rotation angles
-   ReadJson(data, "theta", theta);
-};
+}
 
 void State::PrettyPrint(std::ostream &out) const
 {
@@ -255,7 +264,6 @@ void State::PrintJson(std::ostream &out) const
    jv["t"] = t;
    jv["x"] = x;
    jv["v"] = v;
-   jv["theta"] = theta;
    jv["R"] = R;
    jv["w"] = w;
 

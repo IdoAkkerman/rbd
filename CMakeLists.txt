@@ -17,12 +17,32 @@ endif ()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Release by default (single-configuration generators such as make/ninja)
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS
+               Debug Release RelWithDebInfo MinSizeRel)
+endif ()
+message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
+
 #-------------------------------------------------------------------------------
-# Add Precice
+# Add preCICE: only needed for the adapter (precice_rbd), not for the library
+# and the tests. Required when PRECICE_DIR is given, optional otherwise.
 #-------------------------------------------------------------------------------
-find_package(precice 3 REQUIRED
-             HINTS "${PRECICE_DIR}" "${PRECICE_DIR}/lib/cmake/precice")
-message(STATUS "Found precice config in: ${precice_DIR} (version ${precice_VERSION})")
+if (DEFINED PRECICE_DIR)
+  # Use exactly this installation, do not fall back to a system one
+  find_package(precice 3 REQUIRED NO_DEFAULT_PATH
+               PATHS "${PRECICE_DIR}" "${PRECICE_DIR}/lib/cmake/precice")
+else ()
+  find_package(precice 3 QUIET)
+endif ()
+
+if (precice_FOUND)
+  message(STATUS "Found precice config in: ${precice_DIR} (version ${precice_VERSION})")
+else ()
+  message(STATUS "preCICE not found: precice_rbd is not built "
+                 "(set PRECICE_DIR to build it)")
+endif ()
 
 #-------------------------------------------------------------------------------
 # Add Eigen (header only; also a build requirement of preCICE itself)
@@ -56,9 +76,11 @@ endif ()
 add_subdirectory(src)
 
 # preCICE adapter: the only target that needs preCICE
-add_executable(precice_rbd src/precice_rbd.cpp)
-target_link_libraries(precice_rbd PRIVATE rbd precice::precice)
-install(TARGETS precice_rbd DESTINATION bin)
+if (precice_FOUND)
+  add_executable(precice_rbd src/precice_rbd.cpp)
+  target_link_libraries(precice_rbd PRIVATE rbd precice::precice)
+  install(TARGETS precice_rbd DESTINATION bin)
+endif ()
 
 # Stand-alone test driver
 add_executable(test_rbd src/test_rbd.cpp)
@@ -69,11 +91,16 @@ install(TARGETS test_rbd DESTINATION bin)
 add_executable(test_exact src/test_exact.cpp)
 target_link_libraries(test_exact PRIVATE rbd)
 
+# Tests of the input validation
+add_executable(test_input src/test_input.cpp)
+target_link_libraries(test_input PRIVATE rbd)
+
 #-------------------------------------------------------------------------------
 # Tests and examples
 #-------------------------------------------------------------------------------
 enable_testing()
 add_test(NAME exact COMMAND $<TARGET_FILE:test_exact>)
+add_test(NAME input COMMAND $<TARGET_FILE:test_input>)
 add_subdirectory(examples)
 
 

@@ -26,6 +26,9 @@
 // Defacto Constructor
 void RigidBody::Construct(const Json &data)
 {
+   CheckKeys(data, {"dimension", "mass", "Ct", "Kt", "I0", "Cr", "Kr",
+                    "dt", "theta_max", "initial_condition"}, "rigid_body");
+
    // Read object data
    dim = data.at("dimension").get<int>();
    rdim = (dim*(dim-1))/2;
@@ -63,7 +66,7 @@ void RigidBody::Construct(const Json &data)
 
    if (data.contains("initial_condition"))
    {
-      state_old.Read(data.at("initial_condition"));
+      state_old.Read(data.at("initial_condition"), "initial_condition");
    }
    state_old.SetInertiaTensor(I0);
 

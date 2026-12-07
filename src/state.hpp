@@ -48,7 +48,7 @@ public:
    void CheckRotation(double tol = 1e-12) const;
    bool Equal(const State &org, double tol = 1e-12) const;
    bool Read(std::string fileName, std::string rbName);
-   void Read(const Json &data);
+   void Read(const Json &data, const std::string &context = "state");
    void PrettyPrint(std::ostream &out = std::cout) const;
    void PrintJson(std::ostream &out = std::cout) const;
    void PrintHeader(std::ostream &out) const;

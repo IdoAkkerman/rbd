@@ -5,7 +5,11 @@
 
 ## Installation
 
-cmake <SOURCE_DIR> -DPRECICE_DIR=<PRECICE_DIR>
+cmake <SOURCE_DIR> [-DPRECICE_DIR=<PRECICE_DIR>] [-DCMAKE_BUILD_TYPE=Debug]
+
+The default build type is Release. preCICE is only needed for the adapter
+`precice_rbd`: without it, the library and the tests are still built. When
+`PRECICE_DIR` is given, that preCICE installation is required.
 
 
 ### Precice 
@@ -23,6 +27,16 @@ installed, CMake downloads it automatically (FetchContent).
 ## Testing
 
 make && ctest
+
+- `exact`: comparison with analytical solutions
+- `input`: detection of unknown, misspelled and unused input keys
+- `rbd_*`: the examples, compared with their stored `ref_condition`
+
+## Input
+
+Unknown or misspelled keys are an error (with a suggestion for likely typos),
+as is specifying the rotation of a state more than once. The `theta` angles in
+the output are derived from `R` and are not an input.
 
 ## Running
 

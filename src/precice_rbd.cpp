@@ -101,7 +101,7 @@ std::set<std::string> DataNames(const Json &coupling, const char *key,
 //=========================================================
 // The main program
 //=========================================================
-int main(int argc, char **argv)
+int run(int argc, char **argv)
 {
    // Read input
    if (argc != 5)
@@ -118,9 +118,11 @@ int main(int argc, char **argv)
 
    // Configure rigid body
    const Json input = ReadJsonFile(rbFile);
-   RigidBody rb(input.contains("rigid_body") ? input.at("rigid_body") : input);
+   CheckKeys(input, {"rigid_body", "coupling", "ref_condition"}, rbFile);
+   RigidBody rb(input.at("rigid_body"));
 
    const Json coupling = input.value("coupling", Json::object());
+   CheckKeys(coupling, {"center", "read", "write"}, "coupling");
    const auto readNames  = DataNames(coupling, "read",  {"Forces"},        knownRead);
    const auto writeNames = DataNames(coupling, "write", {"Displacements"}, knownWrite);
    auto reads  = [&](const char *name) { return readNames.count(name)  > 0; };
@@ -261,4 +263,17 @@ int main(int argc, char **argv)
    participant.finalize();
 
    return EXIT_SUCCESS;
+}
+
+int main(int argc, char **argv)
+{
+   try
+   {
+      return run(argc, argv);
+   }
+   catch (const std::exception &e)   // e.g. invalid input
+   {
+      Error(e.what());
+   }
+   return EXIT_FAILURE;
 }

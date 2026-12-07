@@ -25,16 +25,17 @@
 //=========================================================
 // The test program
 //=========================================================
-int main(int argc, char **argv)
+int run(int argc, char **argv)
 {
    // Test -- using specified rigid body
    if (argc != 2)
    {
-
+      std::cerr<<"Usage: test_rbd rbFile\n";
       return -3;
    }
 
    std::string fileName(argv[1]);
+   CheckKeys(ReadJsonFile(fileName), {"rigid_body", "coupling", "ref_condition"}, fileName);
    RigidBody rb(fileName, "rigid_body");
    rb.SetVerbose();
 
@@ -88,3 +89,15 @@ int main(int argc, char **argv)
    return 0;
 }
 
+int main(int argc, char **argv)
+{
+   try
+   {
+      return run(argc, argv);
+   }
+   catch (const std::exception &e)   // e.g. invalid input
+   {
+      std::cerr<<"test_rbd: "<<e.what()<<std::endl;
+   }
+   return -4;
+}

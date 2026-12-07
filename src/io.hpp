@@ -19,6 +19,7 @@
 #define RBD_IO_HPP
 
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -59,6 +60,12 @@ struct adl_serializer<Matrix>
 //=========================================================
 // Parse a json file; aborts with a message if it cannot be read
 Json ReadJsonFile(const std::string &fileName);
+
+// Input validation: throws std::invalid_argument if j is not an object or
+// contains a key that is not in `allowed`. The message names `context`
+// and, for a likely misspelling, the closest allowed key.
+void CheckKeys(const Json &j, const std::vector<std::string> &allowed,
+               const std::string &context);
 
 // Set v / m from j[key] if the key exists; leave untouched otherwise
 void ReadJson(const Json &j, const char *key, Vector &v);
