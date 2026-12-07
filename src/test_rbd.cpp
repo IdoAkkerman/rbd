@@ -56,7 +56,11 @@ int run(int argc, char **argv)
                <<" --> "<<rb.GetOldState().t+dt<<std::endl;
       std::cout<<"==========================================="<<std::endl;
       rb.ComputeMotion(dt, forces, moments);
-      rb.GetNewState().CheckRotation(1e-12);
+      if (!rb.GetNewState().CheckRotation(1e-12))
+      {
+         std::cerr<<"R is not a rotation matrix"<<std::endl;
+         return -5;
+      }
 
       rb.EndTimeStep();
 

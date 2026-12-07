@@ -100,8 +100,7 @@ Json ReadJsonFile(const std::string &fileName)
    std::ifstream file(fileName);
    if (!file)
    {
-      std::cerr<<"File "<<fileName<<" could not be opened!\n";
-      std::abort();
+      throw std::runtime_error("file " + fileName + " could not be opened");
    }
    return Json::parse(file);
 }

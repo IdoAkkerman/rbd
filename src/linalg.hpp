@@ -45,7 +45,9 @@ bool isSPD(const Matrix &A, double tol = 1e-12);
 //=========================================================
 // Construction helpers
 //=========================================================
+// Errors (wrong sizes, singular matrix) are thrown as exceptions
 Matrix Skew(const Vector &v);
+Vector Axial(const Matrix &S);   // Inverse of Skew: Axial(Skew(v)) = v
 Matrix Inverse(const Matrix &A);
 
 // Moment of force f acting at arm r, defined as the dual of Skew:

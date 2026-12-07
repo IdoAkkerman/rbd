@@ -265,6 +265,135 @@ void Conventions()
    }
 }
 
+//---------------------------------------------------------
+// Time dependent load, averaged over the step (trapezoidal):
+// free mass with F = F0 t gives v = F0 t^2/(2m) exactly and
+// x = F0 t^3/(6m) to second order. Same for a moment M = M0 t.
+//---------------------------------------------------------
+void LinearLoad()
+{
+   auto run = [](double dt, double &v, double &x, double &w)
+   {
+      RigidBody rb(Body(2));                       // m = 2, I = 1
+      Vector F0(2); F0 << 1, 0;
+      Vector M0(1); M0 << 1;
+      const int n = static_cast<int>(std::lround(1.0/dt));
+      for (int i = 0; i < n; i++)
+      {
+         const double t0 = i*dt, t1 = (i + 1)*dt;
+         rb.ComputeMotion(dt, Load(t0*F0, t0*M0), Load(t1*F0, t1*M0));
+         rb.EndTimeStep();
+      }
+      v = rb.GetOldState().v[0];
+      x = rb.GetOldState().x[0];
+      w = rb.GetOldState().w[0];
+   };
+
+   double v1, x1, w1, v2, x2, w2;
+   run(0.1,  v1, x1, w1);
+   run(0.05, v2, x2, w2);
+   CheckClose("linear force: v = F0 t^2/(2m)",          v2, 0.25, 1e-14);
+   CheckClose("linear moment: w = M0 t^2/(2I)",         w2, 0.5,  1e-14);
+   CheckClose("linear force: x convergence order",
+              std::log2(std::fabs(x1 - 1.0/12)/std::fabs(x2 - 1.0/12)), 2.0, 0.05);
+}
+
+//---------------------------------------------------------
+// Moment of forces with an arm, evaluated in the rotated
+// configuration: Load::Moment(R) = M + sum_i (R X_i) x f_i
+//---------------------------------------------------------
+void LoadMoment()
+{
+   Eigen::Vector3d axis(0.3, -1, 2);
+   axis.normalize();
+   const Matrix R = Eigen::AngleAxisd(1.1, axis).toRotationMatrix();
+
+   Matrix X(3, 3), f(3, 3);                     // one vertex per row
+   X << 1, 0, 0,   0, 2, -1,   0.5, 0.5, 3;
+   f << 0, 1, 2,   -1, 0, 4,   3, -2, 1;
+
+   Load L(3);
+   L.M << 0.1, 0.2, 0.3;
+   L.F = f.colwise().sum().transpose();
+   L.B = f.transpose()*X;
+
+   Vector M = L.M;
+   for (int i = 0; i < 3; i++)
+   {
+      M += Moment(R*X.row(i).transpose(), f.row(i).transpose());
+   }
+   CheckClose("3D Load::Moment(R) = M + sum (R X_i) x f_i", (L.Moment(R) - M).norm(), 0.0, 1e-13);
+}
+
+//---------------------------------------------------------
+// Pendulum: a fixed force f = (0, -1) acting at arm X = (1, 0),
+// I = 1, so theta'' = -cos(theta). The moment depends on the
+// unknown rotation; the scheme should be second order.
+// Reference by RK4 with a small time step.
+//---------------------------------------------------------
+double PendulumReference(double T)
+{
+   double th = 0, om = 0;
+   const double h = 1e-4;
+   auto acc = [](double a) { return -std::cos(a); };
+   for (int i = 0; i < static_cast<int>(std::lround(T/h)); i++)
+   {
+      const double k1t = om,              k1o = acc(th);
+      const double k2t = om + 0.5*h*k1o,  k2o = acc(th + 0.5*h*k1t);
+      const double k3t = om + 0.5*h*k2o,  k3o = acc(th + 0.5*h*k2t);
+      const double k4t = om + h*k3o,      k4o = acc(th + h*k3t);
+      th += h/6*(k1t + 2*k2t + 2*k3t + k4t);
+      om += h/6*(k1o + 2*k2o + 2*k3o + k4o);
+   }
+   return th;
+}
+
+double PendulumError(double dt, double ref)
+{
+   RigidBody rb(Body(2));
+   Load L(2);
+   Vector X(2), f(2);
+   X << 1, 0;
+   f << 0, -1;
+   L.B = f*X.transpose();
+   const int n = static_cast<int>(std::lround(2.0/dt));
+   for (int i = 0; i < n; i++)
+   {
+      rb.ComputeMotion(dt, L, L);
+      rb.EndTimeStep();
+   }
+   return std::fabs(RotationVector(rb.GetOldState().R)[0] - ref);
+}
+
+void Pendulum()
+{
+   const double ref = PendulumReference(2.0);
+   const double e1 = PendulumError(0.02, ref);
+   const double e2 = PendulumError(0.01, ref);
+   CheckClose("2D pendulum, dt = 0.01: |angle - angle_ref|", e2, 0.0, 1e-4);
+   CheckClose("2D pendulum: convergence order", std::log2(e1/e2), 2.0, 0.1);
+}
+
+//---------------------------------------------------------
+// Rotation iteration: converges well within the default number
+// of iterations, and reports failure when it cannot converge
+//---------------------------------------------------------
+void Convergence()
+{
+   Json j = Body(3);
+   j["I0"] = Matrix(Eigen::Vector3d(1, 2, 3).asDiagonal());
+   j["initial_condition"] = {{"w", {0.1, 2.0, 0.1}}};
+
+   RigidBody rb(j);
+   const bool ok = rb.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3));
+   Check("3D rotation iteration converges", ok && rb.GetIterationCount() < 20,
+         rb.GetIterationCount(), 20);
+
+   RigidBody rb1(j);
+   const bool ok1 = rb1.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3), 1);
+   Check("3D rotation iteration, iter_max = 1: reports failure", !ok1, ok1, 0);
+}
+
 }
 
 int main()
@@ -277,6 +406,10 @@ int main()
    TorqueFree();
    InputAngles();
    Conventions();
+   LinearLoad();
+   LoadMoment();
+   Pendulum();
+   Convergence();
 
    std::printf("\n%d failure(s)\n", failures);
    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -16,49 +16,103 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include <assert.h>
-#include <iostream>
 #include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
 
 #include "state.hpp"
 #include "rigid-body.hpp"
 
+//=========================================================
+// Load
+//=========================================================
+Load::Load(int dim)
+{
+   const int rdim = (dim*(dim-1))/2;
+   F.setZero(dim);
+   M.setZero(rdim);
+   B.setZero(dim, dim);
+}
+
+Load::Load(const Vector &F_, const Vector &M_) : Load(static_cast<int>(F_.size()))
+{
+   F = F_;
+   M = M_;
+}
+
+Vector Load::Moment(const Matrix &R) const
+{
+   return M + Axial(B*R.transpose() - R*B.transpose());
+}
+
+//=========================================================
+// Input checks
+//=========================================================
+namespace
+{
+void Require(bool ok, const std::string &msg)
+{
+   if (!ok) { throw std::invalid_argument("rigid_body: " + msg); }
+}
+
+std::string Size(int n) { return std::to_string(n) + "x" + std::to_string(n); }
+
+// Read an optional n x n matrix (zero if absent)
+void ReadSquare(const Json &data, const char *key, int n, Matrix &A)
+{
+   A.setZero(n, n);
+   ReadJson(data, key, A);
+   Require(A.rows() == n && A.cols() == n,
+           std::string(key) + " should be " + Size(n));
+   Require(A.allFinite(), std::string(key) + " is not finite");
+}
+
+// Read an optional positive number
+double ReadPositive(const Json &data, const char *key, double def)
+{
+   const double value = data.value(key, def);
+   Require(std::isfinite(value) && value > 0, std::string(key) + " should be positive");
+   return value;
+}
+}
+
+//=========================================================
 // Defacto Constructor
+//=========================================================
 void RigidBody::Construct(const Json &data)
 {
    CheckKeys(data, {"dimension", "mass", "Ct", "Kt", "I0", "Cr", "Kr",
                     "dt", "theta_max", "initial_condition"}, "rigid_body");
 
    // Read object data
+   Require(data.contains("dimension") && data.at("dimension").is_number_integer(),
+           "dimension (2 or 3) is required");
    dim = data.at("dimension").get<int>();
+   Require(dim == 2 || dim == 3, "dimension should be 2 or 3");
    rdim = (dim*(dim-1))/2;
 
    // Translational parameters
-   m = data.at("mass").get<double>();
+   Require(data.contains("mass"), "mass is required");
+   m = ReadPositive(data, "mass", 0.0);
 
-   Ct.setZero(dim, dim);
-   ReadJson(data,"Ct",Ct);
-
-   Kt.setZero(dim, dim);
-   ReadJson(data,"Kt",Kt);
+   ReadSquare(data, "Ct", dim, Ct);
+   ReadSquare(data, "Kt", dim, Kt);
 
    // Rotational parameters
-   ReadJson(data,"I0",I0);
-   assert(I0.rows() == rdim);
-   assert(isSPD(I0));
+   Require(data.contains("I0"), "I0 is required");
+   ReadSquare(data, "I0", rdim, I0);
+   Require(isSPD(I0), "I0 should be symmetric positive definite");
 
-   Cr.setZero(rdim, rdim);
-   ReadJson(data,"Cr",Cr);
+   ReadSquare(data, "Cr", rdim, Cr);
 
    // Rotational stiffness, acting on the rotation vector
    hasKr = data.contains("Kr");
-   Kr.setZero(rdim, rdim);
-   ReadJson(data,"Kr",Kr);
-   assert(Kr.rows() == rdim && Kr.cols() == rdim);
+   ReadSquare(data, "Kr", rdim, Kr);
 
    // Integration parameters
-   dt_max    = data.value("dt", 9999999.0);
-   theta_max = data.value("theta_max", 0.5);
+   dt_max    = ReadPositive(data, "dt", 9999999.0);
+   theta_max = ReadPositive(data, "theta_max", 0.5);
 
    // Initialize states
    state_new.Initialize(dim);
@@ -109,18 +163,37 @@ double RigidBody::GetTimeStep()
    return std::fmin(dt_max, theta_max/std::sqrt(state_old.w.squaredNorm() + 1e-24));
 };
 
-// Time integration routine
-void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
+// Time integration routine, constant load
+bool RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
                               int iter_max, double tol)
 {
+   const Load L(F, M);
+   return ComputeMotion(dt, L, L, iter_max, tol);
+}
+
+// Time integration routine
+bool RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
+                              int iter_max, double tol)
+{
+   for (const Load *L: {&L0, &L1})
+   {
+      if (L->F.size() != dim || L->M.size() != rdim ||
+          L->B.rows() != dim || L->B.cols() != dim)
+      {
+         throw std::invalid_argument("ComputeMotion: load of wrong size");
+      }
+   }
+   if (!(dt > 0)) { throw std::invalid_argument("ComputeMotion: dt should be positive"); }
+
    // Start the iteration from the old state, so the result does not
    // depend on earlier calls (e.g. coupling iterations after a reload)
    state_new = state_old;
    state_new.t = state_old.t + dt;
 
-   // Crank-Nicolson in momentum form: the load enters as impulse F*dt
+   // Crank-Nicolson in momentum form: the load enters as impulse,
+   // averaged over the time step (trapezoidal rule)
    Vector F2 = Vector::Zero(2*dim);
-   F2.head(dim) = dt*F.head(dim);
+   F2.head(dim) = 0.5*dt*(L0.F + L1.F);
 
    const Matrix eye = Matrix::Identity(dim, dim);
    if (dt != dt_A)
@@ -148,16 +221,23 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
    state_new.v = xv.head(dim);
    state_new.x = xv.tail(dim);
 
+   // Moments at the start of the time step
    const Vector rv_old = RotationVector(state_old.R);
+   const Vector M_old  = L0.Moment(state_old.R);
+
+   bool converged = false;
    for (iter = 0; iter < iter_max; iter++)
    {
       state_new.SetInertiaTensor(I0);
       Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Cr);
-      Vector M_mod = M;
+
+      // Average moment over the time step (trapezoidal rule), the
+      // moment at the end evaluated in the current estimate of R
+      Vector M_mod = 0.5*(M_old + L1.Moment(state_new.R));
       if (hasKr)
       {
-         // Spring moment -Kr*theta on the rotation vector (trapezoidal)
-         M_mod = M - 0.5*Kr*(rv_old + RotationVector(state_new.R));
+         // Spring moment -Kr*theta on the rotation vector
+         M_mod -= 0.5*Kr*(rv_old + RotationVector(state_new.R));
       }
 
       state_new.w =  I_inv*((state_old.I - (0.5*dt)*Cr)*state_old.w + dt*M_mod);
@@ -168,10 +248,15 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
 
       Matrix Rn= Qm_inv*Qp*state_old.R;
 
-      double norm = (state_new.R - Rn).squaredNorm();   // as on main
+      double change = (state_new.R - Rn).norm();
       state_new.R =  Rn;
 
-      if (norm < tol) { break; }
+      if (change < tol) { converged = true; break; }
+   }
+   if (!converged)
+   {
+      std::cerr<<"Warning: rotation not converged in "<<iter_max
+               <<" iterations at t = "<<state_new.t<<std::endl;
    }
    // Angles for output
    state_new.theta = GetRotation(state_new.R);
@@ -180,4 +265,5 @@ void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
       std::cout<<"iter = "<<iter<<std::endl;
       std::cout<<"dtheta = "<<dt*state_new.w.norm() <<std::endl;
    }
+   return converged;
 }

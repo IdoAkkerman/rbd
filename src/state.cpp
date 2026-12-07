@@ -16,7 +16,6 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include <assert.h>
 #include <cmath>
 #include <stdexcept>
 
@@ -69,8 +68,8 @@ Matrix GetRotation(const Vector &rad)
    }
    else
    {
-      std::cout<<"Wrong number of angles specified";
-      abort();
+      throw std::invalid_argument("GetRotation: " + std::to_string(rad.size()) +
+                                  " angles given, expected 1 (2D) or 3 (3D)");
    }
    return R;
 }
@@ -91,7 +90,7 @@ Vector GetRotation(const Matrix &R)
    }
    else
    {
-      abort();
+      throw std::invalid_argument("GetRotation: matrix of size " + std::to_string(dim));
    }
    return theta;
 }
@@ -120,40 +119,34 @@ void State::Initialize(int dim_)
 
 void State::SetInertiaTensor(const Matrix &I0)
 {
-   assert(I0.rows() == rdim);
-
-   if (dim == 2)
+   if (I0.rows() != rdim || I0.cols() != rdim)
    {
-      I = I0;
+      throw std::invalid_argument("SetInertiaTensor: I0 should be " +
+                                  std::to_string(rdim) + "x" + std::to_string(rdim));
    }
-   else if (dim == 3)
-   {
-      I = R*I0*R.transpose();
-   }
-   else
-   {
-      abort();
-   }
+   I = (dim == 2) ? I0 : Matrix(R*I0*R.transpose());
 }
 
-void State::CheckRotation(double tol) const
+bool State::CheckRotation(double tol) const
 {
-   // Check rotation matrix
+   // R R^T = 1 and det(R) = +1
    Matrix RRt = R*R.transpose();
-   double norm = (RRt - Matrix::Identity(dim, dim)).squaredNorm();
-   if (norm > tol)
+   double norm = (RRt - Matrix::Identity(dim, dim)).norm();
+   bool ok = (norm < tol) && (std::fabs(R.determinant() - 1.0) < tol);
+   if (!ok)
    {
-      std::cout<<" Norm = " << norm<<std::endl;
+      std::cout<<" |R R^T - 1| = " << norm<<", det(R) = "<<R.determinant()<<std::endl;
       std::cout<<" R = "; PrintMatrix(std::cout, R);
-      std::cout<<" R*R^t = "; PrintMatrix(std::cout, RRt);
    }
-   assert(norm < tol);
+   return ok;
 }
 
 bool State::Equal(const State &org, double tol) const
 {
-   assert(dim == org.dim);
-   assert(rdim == org.rdim);
+   if (dim != org.dim)
+   {
+      throw std::invalid_argument("State::Equal: states differ in dimension");
+   }
    double dt = t - org.t;
    Vector dx = x - org.x;
    Vector dv = v - org.v;
@@ -207,23 +200,38 @@ void State::Read(const Json &data, const std::string &context)
                                   "than once: use one of angles_deg, radians, R");
    }
 
+   // Size checks with a clear message
+   auto checkSize = [&](const char *key, Eigen::Index size, Eigen::Index expected)
+   {
+      if (size != expected)
+      {
+         throw std::invalid_argument("\"" + context + "/" + key + "\" has " +
+                                     std::to_string(size) + " components, expected " +
+                                     std::to_string(expected));
+      }
+   };
+
    // Read state data -- zero if not defined
    t = data.value("t", 0.0);
+   if (!std::isfinite(t)) { throw std::invalid_argument("\"" + context + "/t\" is not finite"); }
 
    // Displacement
    ReadJson(data, "x", x);
+   checkSize("x", x.size(), dim);
 
    // Velocity
    ReadJson(data, "v", v);
+   checkSize("v", v.size(), dim);
 
    // Angular Velocity
    ReadJson(data, "w", w);
+   checkSize("w", w.size(), rdim);
 
    // Rotation matrix
    if (data.contains("angles_deg"))
    {
       ReadJson(data,"angles_deg",theta);
-      assert(theta.size() == rdim);
+      checkSize("angles_deg", theta.size(), rdim);
       theta *= M_PI/180;
 
       R = GetRotation(theta);
@@ -231,13 +239,18 @@ void State::Read(const Json &data, const std::string &context)
    else if (data.contains("radians"))
    {
       ReadJson(data,"radians", theta);
-      assert(theta.size()  == rdim);
+      checkSize("radians", theta.size(), rdim);
       R = GetRotation(theta);
    }
    else if (data.contains("R"))
    {
       ReadJson(data,"R", R);
-      assert(R.rows() == dim);
+      checkSize("R", R.rows(), dim);
+      checkSize("R", R.cols(), dim);
+      if (!CheckRotation(1e-6))
+      {
+         throw std::invalid_argument("\"" + context + "/R\" is not a rotation matrix");
+      }
       theta = GetRotation(R);
    }
    else

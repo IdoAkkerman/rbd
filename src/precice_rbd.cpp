@@ -55,6 +55,11 @@
 //
 // Defaults: read Forces, write Displacements. All data listed
 // must exist on the mesh in the preCICE configuration.
+//
+// The loads are read at the start and at the end of each time
+// step and averaged by the integrator (trapezoidal rule). The
+// moment of the forces is evaluated by the integrator in the
+// rotated configuration (see Load).
 //=========================================================
 
 namespace
@@ -187,6 +192,24 @@ int run(int argc, char **argv)
    Matrix forces(nVertices, dim), moments(nVertices, rdim);
    Matrix data(nVertices, dim), rdata(nVertices, rdim);
 
+   // Load on the body at relative time t_rel within the time step
+   auto readLoad = [&](double t_rel)
+   {
+      Load L(dim);
+      if (reads("Forces"))
+      {
+         participant.readData(meshName, "Forces", vertexIDs, t_rel, to_span(forces));
+         L.F = forces.colwise().sum().transpose();
+         L.B = forces.transpose()*X0;           // sum_i f_i X_i^T
+      }
+      if (reads("Moments"))
+      {
+         participant.readData(meshName, "Moments", vertexIDs, t_rel, to_span(moments));
+         L.M = moments.colwise().sum().transpose();
+      }
+      return L;
+   };
+
    // Main timestepping/iteration loop
    while (participant.isCouplingOngoing())
    {
@@ -197,30 +220,11 @@ int run(int argc, char **argv)
       const double dt = std::min(participant.getMaxTimeStepSize(),
                                  rb.GetTimeStep());
 
-      // Resultant force and moment on the body. The arms are taken in
-      // the configuration at the start of the time step.
-      const State &s0 = rb.GetOldState();
-      const Matrix arm0 = X0*s0.R.transpose();
+      // Loads at the start and the end of the time step
+      const Load L0 = readLoad(0.0);
+      const Load L1 = readLoad(dt);
 
-      Vector F = Vector::Zero(dim);
-      Vector M = Vector::Zero(rdim);
-      if (reads("Forces"))
-      {
-         participant.readData(meshName, "Forces", vertexIDs, dt, to_span(forces));
-         for (int i = 0; i < nVertices; i++)
-         {
-            Vector f = forces.row(i).transpose();
-            F += f;
-            M += Moment(arm0.row(i).transpose(), f);
-         }
-      }
-      if (reads("Moments"))
-      {
-         participant.readData(meshName, "Moments", vertexIDs, dt, to_span(moments));
-         M += moments.colwise().sum().transpose();
-      }
-
-      rb.ComputeMotion(dt, F, M);
+      rb.ComputeMotion(dt, L0, L1);
 
       // Rigid body motion of the vertices
       const State &s1 = rb.GetNewState();

@@ -15,9 +15,9 @@
 * You should have received a copy of the GNU General Public License
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
-#include <cassert>
 #include <cmath>
-#include <cstdlib>
+#include <stdexcept>
+#include <string>
 
 #include "linalg.hpp"
 
@@ -34,7 +34,7 @@ bool isSymmetric(const Matrix &A, double tol)
 // only positive eigenvalues
 bool isPositiveDefinite(const Matrix &A, double tol)
 {
-   assert(A.rows() == A.cols());
+   if (A.rows() != A.cols()) { return false; }
    Matrix S = 0.5*(A + A.transpose());
    Eigen::SelfAdjointEigenSolver<Matrix> es(S, Eigen::EigenvaluesOnly);
    return es.eigenvalues().minCoeff() > tol;
@@ -75,11 +75,35 @@ Matrix Skew(const Vector &v)
    }
    else
    {
-      std::cerr<<"Skew: v.size() = "<<v.size()<<std::endl;
-      std::abort();
+      throw std::invalid_argument("Skew: vector of size " + std::to_string(v.size()));
    }
 
    return sk;
+}
+
+//=========================================================
+// Axial vector of a skew matrix (inverse of Skew)
+//=========================================================
+Vector Axial(const Matrix &S)
+{
+   Vector v;
+   if (S.rows() == 2 && S.cols() == 2)
+   {
+      v.resize(1);
+      v[0] = 0.5*(S(1,0) - S(0,1));
+   }
+   else if (S.rows() == 3 && S.cols() == 3)
+   {
+      v.resize(3);
+      v[0] = 0.5*(S(2,1) - S(1,2));
+      v[1] = 0.5*(S(0,2) - S(2,0));
+      v[2] = 0.5*(S(1,0) - S(0,1));
+   }
+   else
+   {
+      throw std::invalid_argument("Axial: matrix of size " + std::to_string(S.rows()));
+   }
+   return v;
 }
 
 //=========================================================
@@ -87,7 +111,10 @@ Matrix Skew(const Vector &v)
 //=========================================================
 Vector Moment(const Vector &r, const Vector &f)
 {
-   assert(r.size() == f.size());
+   if (r.size() != f.size())
+   {
+      throw std::invalid_argument("Moment: arm and force differ in size");
+   }
    Vector M;
    if (r.size() == 2)
    {
@@ -101,8 +128,7 @@ Vector Moment(const Vector &r, const Vector &f)
    }
    else
    {
-      std::cerr<<"Moment: r.size() = "<<r.size()<<std::endl;
-      std::abort();
+      throw std::invalid_argument("Moment: vectors of size " + std::to_string(r.size()));
    }
    return M;
 }
@@ -126,8 +152,7 @@ Vector RotationVector(const Matrix &R)
    }
    else
    {
-      std::cerr<<"RotationVector: R.rows() = "<<R.rows()<<std::endl;
-      std::abort();
+      throw std::invalid_argument("RotationVector: matrix of size " + std::to_string(R.rows()));
    }
    return theta;
 }
@@ -140,8 +165,7 @@ Matrix Inverse(const Matrix &A)
    Eigen::FullPivLU<Matrix> lu(A);
    if (!lu.isInvertible())
    {
-      std::cerr<<"Inverse: matrix is singular"<<std::endl;
-      std::abort();
+      throw std::runtime_error("Inverse: matrix is singular");
    }
    return lu.inverse();
 }

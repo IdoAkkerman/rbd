@@ -18,11 +18,35 @@
 #ifndef RBD_RIGID_BODY_HPP
 #define RBD_RIGID_BODY_HPP
 
-#include <assert.h>
 #include <iostream>
-#include <cmath>
+#include <string>
 
 #include "state.hpp"
+
+//=========================================================
+// Load on the body at one instant in time
+//
+//   F : resultant force
+//   M : pure moment (independent of the orientation)
+//   B : moment of the forces, B = sum_i f_i X_i^T, with X_i the
+//       point of application relative to the centre in the
+//       reference configuration.
+//
+// In the configuration with rotation R the total moment is
+//   M + sum_i (R X_i) x f_i  =  M + Axial(B R^T - R B^T)
+// which lets the integrator evaluate it at the unknown new R.
+//=========================================================
+struct Load
+{
+   Vector F, M;
+   Matrix B;
+
+   Load() {};
+   explicit Load(int dim);                        // Zero load
+   Load(const Vector &F, const Vector &M);        // No moment arms
+
+   Vector Moment(const Matrix &R) const;          // Total moment at R
+};
 
 //=========================================================
 // Define the rigid body class
@@ -55,7 +79,7 @@ private:
    void Construct(const Json &data);
 
 public:
-   // Contructors
+   // Contructors (throw std::invalid_argument for invalid input)
    RigidBody(std::string fileName, std::string rbName);
    RigidBody(std::string fileName);
    RigidBody(const Json &data);
@@ -72,9 +96,17 @@ public:
 
    // Time stepping routines
    double GetTimeStep();
-   void ComputeMotion(double dt, const Vector &F, const Vector &M,
-                      int iter_max = 100,
-                      double tol = 1e-8);
+
+   // Advance from state_old to state_new over dt, with the load L0 at
+   // the start and L1 at the end of the time step (trapezoidal rule).
+   // The rotation is found iteratively; returns false (and warns) if
+   // the change in R did not drop below tol within iter_max iterations.
+   bool ComputeMotion(double dt, const Load &L0, const Load &L1,
+                      int iter_max = 100, double tol = 1e-12);
+
+   // Constant force F and moment M over the time step
+   bool ComputeMotion(double dt, const Vector &F, const Vector &M,
+                      int iter_max = 100, double tol = 1e-12);
 
    // Checkpointing for implicit coupling (also with subcycling)
    void SaveOldState()   { state_checkpoint = state_old; };

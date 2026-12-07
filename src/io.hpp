@@ -58,7 +58,7 @@ struct adl_serializer<Matrix>
 //=========================================================
 // Helpers
 //=========================================================
-// Parse a json file; aborts with a message if it cannot be read
+// Parse a json file; throws std::runtime_error if it cannot be read
 Json ReadJsonFile(const std::string &fileName);
 
 // Input validation: throws std::invalid_argument if j is not an object or

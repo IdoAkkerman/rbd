@@ -45,7 +45,7 @@ public:
 
    void Initialize(int dim_);
    void SetInertiaTensor(const Matrix &I0);
-   void CheckRotation(double tol = 1e-12) const;
+   bool CheckRotation(double tol = 1e-12) const;   // R orthogonal, det(R) = 1
    bool Equal(const State &org, double tol = 1e-12) const;
    bool Read(std::string fileName, std::string rbName);
    void Read(const Json &data, const std::string &context = "state");
