@@ -49,6 +49,7 @@ private:
 
 
    State state_old, state_new;
+   State state_checkpoint;   // State at the start of the coupling window
 
    // Defacto contructor
    void Construct(const Json &data);
@@ -75,9 +76,10 @@ public:
                       int iter_max = 100,
                       double tol = 1e-8);
 
-   void ReloadOldState() {}; // Not needed
-   void SaveOldState() {};  // Not needed
-   void EndTimeStep() { state_old = state_new; };
+   // Checkpointing for implicit coupling (also with subcycling)
+   void SaveOldState()   { state_checkpoint = state_old; };
+   void ReloadOldState() { state_old = state_checkpoint; };
+   void EndTimeStep()    { state_old = state_new; };
 };
 
 #endif

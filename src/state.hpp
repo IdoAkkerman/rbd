@@ -42,7 +42,6 @@ public:
 
    State() {};
    State(int dim);
-   State(const State &org);
 
    void Initialize(int dim_);
    void SetInertiaTensor(const Matrix &I0);

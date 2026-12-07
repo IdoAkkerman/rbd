@@ -16,6 +16,7 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include <cassert>
+#include <cmath>
 #include <cstdlib>
 
 #include "linalg.hpp"
@@ -78,6 +79,56 @@ Matrix Skew(const Vector &v)
    }
 
    return sk;
+}
+
+//=========================================================
+// Moment: dual of Skew
+//=========================================================
+Vector Moment(const Vector &r, const Vector &f)
+{
+   assert(r.size() == f.size());
+   Vector M;
+   if (r.size() == 2)
+   {
+      // f . (Skew(w) r) = w (f_x r_y - f_y r_x)
+      M.resize(1);
+      M[0] = f[0]*r[1] - f[1]*r[0];
+   }
+   else if (r.size() == 3)
+   {
+      M = Eigen::Vector3d(r).cross(Eigen::Vector3d(f));
+   }
+   else
+   {
+      std::cerr<<"Moment: r.size() = "<<r.size()<<std::endl;
+      std::abort();
+   }
+   return M;
+}
+
+//=========================================================
+// Rotation vector of a rotation matrix
+//=========================================================
+Vector RotationVector(const Matrix &R)
+{
+   Vector theta;
+   if (R.rows() == 2)
+   {
+      // Skew(w) = [0 w; -w 0]  ->  R = [c s; -s c]
+      theta.resize(1);
+      theta[0] = std::atan2(R(0,1), R(0,0));
+   }
+   else if (R.rows() == 3)
+   {
+      Eigen::AngleAxisd aa{Eigen::Matrix3d(R)};
+      theta = aa.angle()*aa.axis();
+   }
+   else
+   {
+      std::cerr<<"RotationVector: R.rows() = "<<R.rows()<<std::endl;
+      std::abort();
+   }
+   return theta;
 }
 
 //=========================================================

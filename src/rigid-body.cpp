@@ -18,8 +18,6 @@
 
 #include <assert.h>
 #include <iostream>
-#include <sstream>
-#include <fstream>
 #include <cmath>
 
 #include "state.hpp"
@@ -43,7 +41,6 @@ void RigidBody::Construct(const Json &data)
 
    // Rotational parameters
    ReadJson(data,"I0",I0);
-   PrintMatrix(std::cout, I0);
    assert(I0.rows() == rdim);
    assert(isSPD(I0));
 
@@ -110,7 +107,10 @@ double RigidBody::GetTimeStep()
 void RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
                               int iter_max, double tol)
 {
-   state_new.t =  state_old.t + dt;
+   // Start the iteration from the old state, so the result does not
+   // depend on earlier calls (e.g. coupling iterations after a reload)
+   state_new = state_old;
+   state_new.t = state_old.t + dt;
 
    Vector F2 = Vector::Zero(2*dim);
    F2.head(dim) = F.head(dim);

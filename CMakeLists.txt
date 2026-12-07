@@ -1,7 +1,7 @@
 #-------------------------------------------------------------------------------
 # This file is part of the RBD application
 #-------------------------------------------------------------------------------
-cmake_minimum_required(VERSION 3.8...4.99)
+cmake_minimum_required(VERSION 3.14...4.99)   # 3.14: FetchContent_MakeAvailable
 project("Rigid-Body Dynamics" LANGUAGES CXX)
 
 #-------------------------------------------------------------------------------
@@ -20,11 +20,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 #-------------------------------------------------------------------------------
 # Add Precice
 #-------------------------------------------------------------------------------
-find_package(precice REQUIRED
+find_package(precice 3 REQUIRED
              HINTS "${PRECICE_DIR}" "${PRECICE_DIR}/lib/cmake/precice")
-list(APPEND ${LIBRARIES} "precice::precice")
 message(STATUS "Found precice config in: ${precice_DIR} (version ${precice_VERSION})")
-set(LIBRARIES "precice::precice")
 
 #-------------------------------------------------------------------------------
 # Add Eigen (header only; also a build requirement of preCICE itself)
@@ -53,16 +51,18 @@ else ()
 endif ()
 
 #-------------------------------------------------------------------------------
-# Build executable
+# Build library (rbd) and executables
 #-------------------------------------------------------------------------------
 add_subdirectory(src)
 
-add_executable(precice_rbd src/precice_rbd.cpp ${SOURCES} ${HEADERS})
-target_link_libraries(precice_rbd PRIVATE rbd ${LIBRARIES})
+# preCICE adapter: the only target that needs preCICE
+add_executable(precice_rbd src/precice_rbd.cpp)
+target_link_libraries(precice_rbd PRIVATE rbd precice::precice)
 install(TARGETS precice_rbd DESTINATION bin)
 
-add_executable(test_rbd src/test_rbd.cpp ${SOURCES} ${HEADERS})
-target_link_libraries(test_rbd PRIVATE rbd ${LIBRARIES})
+# Stand-alone test driver
+add_executable(test_rbd src/test_rbd.cpp)
+target_link_libraries(test_rbd PRIVATE rbd)
 install(TARGETS test_rbd DESTINATION bin)
 
 #-------------------------------------------------------------------------------

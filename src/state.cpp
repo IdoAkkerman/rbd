@@ -103,19 +103,6 @@ State::State(int dim_)
    Initialize(dim_);
 }
 
-State::State(const State &org)
-{
-   dim = org.dim;
-   rdim = org.rdim;
-   t = org.t;
-   x = org.x;
-   v = org.v;
-   theta = org.theta;
-   R = org.R;
-   w = org.w;
-   I = org.I;
-}
-
 void State::Initialize(int dim_)
 {
    dim = dim_;

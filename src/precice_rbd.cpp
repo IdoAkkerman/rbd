@@ -15,28 +15,87 @@
 * You should have received a copy of the GNU General Public License
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+#include <algorithm>
+#include <cstdlib>
 #include <iostream>
-#include <sstream>
-#include <fstream>
+#include <set>
 #include <string>
-#include "precice/precice.hpp"
-#include <assert.h>
+#include <vector>
 
-#include "state.hpp"
+#include <precice/precice.hpp>
+
+#include "io.hpp"
 #include "rigid-body.hpp"
 
-using namespace precice;
+//=========================================================
+// Input file layout
+//
+//   {
+//     "rigid_body" : { ... },             // see RigidBody
+//     "coupling" :                        // optional
+//     {
+//       "center" : [0, 0, 0],             // centre of rotation in the
+//                                         // reference configuration
+//       "read"   : ["Forces", "Moments"],
+//       "write"  : ["Displacements", "Velocities",
+//                   "Rotations", "AngularVelocities"]
+//     }
+//   }
+//
+// Data (per vertex of the directly accessed mesh):
+//   Forces            read,  vector   nodal forces, summed to F
+//                                     and, via the arm, to M
+//   Moments           read,  rdim     nodal moments, summed to M
+//   Displacements     write, vector   x + (R - 1) X
+//   Velocities        write, vector   v + Skew(w) R X
+//   Rotations         write, rdim     rotation vector of R (uniform)
+//   AngularVelocities write, rdim     w (uniform)
+// where X is the vertex position relative to "center", and
+// rdim = 1 (scalar data) in 2D and 3 (vector data) in 3D.
+//
+// Defaults: read Forces, write Displacements. All data listed
+// must exist on the mesh in the preCICE configuration.
+//=========================================================
 
-// Views on the Eigen storage (no copies). Matrices are
-// row-major, so the data is passed on row by row.
-::precice::span<double> to_span(Vector &v)
+namespace
 {
-   return {v.data(), static_cast<std::size_t>(v.size())};
+
+const std::set<std::string> knownRead  = {"Forces", "Moments"};
+const std::set<std::string> knownWrite = {"Displacements", "Velocities",
+                                          "Rotations", "AngularVelocities"};
+
+void Error(const std::string &msg)
+{
+   std::cerr<<"precice_rbd: "<<msg<<std::endl;
+   std::exit(EXIT_FAILURE);
 }
 
+std::set<std::string> DataNames(const Json &coupling, const char *key,
+                                const std::vector<std::string> &defaults,
+                                const std::set<std::string> &known)
+{
+   std::vector<std::string> names = defaults;
+   if (coupling.contains(key))
+   {
+      names = coupling.at(key).get<std::vector<std::string>>();
+   }
+
+   for (const auto &name: names)
+   {
+      if (!known.count(name))
+      {
+         Error("unknown data \"" + name + "\" in coupling/" + key);
+      }
+   }
+   return {names.begin(), names.end()};
+}
+
+// Views on the (row-major) Eigen storage, no copies
 ::precice::span<double> to_span(Matrix &m)
 {
    return {m.data(), static_cast<std::size_t>(m.size())};
+}
+
 }
 
 //=========================================================
@@ -47,57 +106,84 @@ int main(int argc, char **argv)
    // Read input
    if (argc != 5)
    {
-      std::cout<<"Wrong number of inputs.\n";
-      std::cout<<"  rbd rbFile\n";
-      std::cout<<"  rbd rbFile configFile solverName meshName\n";
-      return -1;
+      std::cout<<"Usage:\n";
+      std::cout<<"  precice_rbd rbFile configFile solverName meshName\n";
+      return EXIT_FAILURE;
    }
 
-   std::string rbFile(argv[1]);
-   std::string configFile(argv[2]);
-   std::string solverName(argv[3]);
-   std::string meshName(argv[4]);
+   const std::string rbFile(argv[1]);
+   const std::string configFile(argv[2]);
+   const std::string solverName(argv[3]);
+   const std::string meshName(argv[4]);
 
    // Configure rigid body
-   RigidBody rb(rbFile);
+   const Json input = ReadJsonFile(rbFile);
+   RigidBody rb(input.contains("rigid_body") ? input.at("rigid_body") : input);
+
+   const Json coupling = input.value("coupling", Json::object());
+   const auto readNames  = DataNames(coupling, "read",  {"Forces"},        knownRead);
+   const auto writeNames = DataNames(coupling, "write", {"Displacements"}, knownWrite);
+   auto reads  = [&](const char *name) { return readNames.count(name)  > 0; };
+   auto writes = [&](const char *name) { return writeNames.count(name) > 0; };
 
    // Configure precice
-   Participant participant(solverName, configFile, 0, 1);
+   precice::Participant participant(solverName, configFile, 0, 1);
 
-   std::vector<double> boundingBox
+   const int dim  = participant.getMeshDimensions(meshName);
+   const int rdim = rb.GetRDimension();
+   if (dim != rb.GetDimension())
    {
-      -9999999, 9999999, // x-axis min and max
-         -9999999, 9999999, // y-axis min and max
-         -9999999, 9999999  // z-axis min and max
-      };
+      Error("mesh dimension (" + std::to_string(dim) + ") does not match "
+            "rigid body dimension (" + std::to_string(rb.GetDimension()) + ")");
+   }
 
-   // Define region of interest, where we want to obtain the direct access.
-   // See also the API documentation of this function for further notes.
+   // Check the dimensions of all data used against the configuration
+   for (const auto &name: readNames)
+   {
+      const int expected = (name == "Moments") ? rdim : dim;
+      if (participant.getDataDimensions(meshName, name) != expected)
+      {
+         Error("data \"" + name + "\" should have " + std::to_string(expected) + " components");
+      }
+   }
+   for (const auto &name: writeNames)
+   {
+      const bool rot = (name == "Rotations") || (name == "AngularVelocities");
+      const int expected = rot ? rdim : dim;
+      if (participant.getDataDimensions(meshName, name) != expected)
+      {
+         Error("data \"" + name + "\" should have " + std::to_string(expected) + " components");
+      }
+   }
+
+   Vector center = Vector::Zero(dim);
+   ReadJson(coupling, "center", center);
+   if (center.size() != dim) { Error("coupling/center should have dim components"); }
+
+   // Direct access to the complete received mesh:
+   // bounding box [x_min, x_max, y_min, y_max (, z_min, z_max)]
+   std::vector<double> boundingBox(2*dim);
+   for (int i = 0; i < dim; i++)
+   {
+      boundingBox[2*i]   = -9999999.0;
+      boundingBox[2*i+1] =  9999999.0;
+   }
    participant.setMeshAccessRegion(meshName, boundingBox);
 
-   // initialize preCICE as usual
    participant.initialize();
 
-   const int dimensions = participant.getMeshDimensions(meshName);
-   const int rdim = (dimensions*(dimensions - 1))/2;
-   const int vertexSize = participant.getMeshVertexSize(meshName);
+   // Vertices and their position relative to the centre of rotation
+   const int nVertices = participant.getMeshVertexSize(meshName);
+   std::vector<double>              coordinates(nVertices*dim);
+   std::vector<precice::VertexID>   vertexIDs(nVertices);
+   participant.getMeshVertexIDsAndCoordinates(meshName, vertexIDs, coordinates);
 
-   std::vector<double>  coordinates(vertexSize * dimensions);
-   std::vector<int>     vertexIDs(vertexSize);
+   Matrix X0 = Eigen::Map<const Matrix>(coordinates.data(), nVertices, dim);
+   X0.rowwise() -= center.transpose();
 
-   participant.getMeshVertexIDsAndCoordinates(meshName,
-                                              vertexIDs,
-                                              coordinates);
-
-   const int forceDim = participant.getDataDimensions(meshName, "Forces");
-   const int momDim = participant.getDataDimensions(meshName, "Moments");
-   const int displDim = participant.getDataDimensions(meshName, "Displacements");
-   const int rotDim = participant.getDataDimensions(meshName, "Rotations");
-   const int velDim = participant.getDataDimensions(meshName, "Velocities");
-   const int angVelDim = participant.getDataDimensions(meshName, "AngularVelocities");
-
-   Vector forces(vertexSize*dimensions);
-   Vector moments(vertexSize*rdim);
+   // Per vertex data, one row per vertex
+   Matrix forces(nVertices, dim), moments(nVertices, rdim);
+   Matrix data(nVertices, dim), rdata(nVertices, rdim);
 
    // Main timestepping/iteration loop
    while (participant.isCouplingOngoing())
@@ -106,41 +192,66 @@ int main(int argc, char **argv)
       {
          rb.SaveOldState();
       }
-      double preciceDt = participant.getMaxTimeStepSize();
-      double solverDt = rb.GetTimeStep();
-      double dt = std::min(preciceDt, solverDt);
+      const double dt = std::min(participant.getMaxTimeStepSize(),
+                                 rb.GetTimeStep());
 
-      participant.readData(meshName, "Forces", vertexIDs, dt, to_span(forces));
-      participant.readData(meshName, "Moments", vertexIDs, dt, to_span(moments));
+      // Resultant force and moment on the body. The arms are taken in
+      // the configuration at the start of the time step.
+      const State &s0 = rb.GetOldState();
+      const Matrix arm0 = X0*s0.R.transpose();
 
-      rb.ComputeMotion(dt, forces, moments);
+      Vector F = Vector::Zero(dim);
+      Vector M = Vector::Zero(rdim);
+      if (reads("Forces"))
+      {
+         participant.readData(meshName, "Forces", vertexIDs, dt, to_span(forces));
+         for (int i = 0; i < nVertices; i++)
+         {
+            Vector f = forces.row(i).transpose();
+            F += f;
+            M += Moment(arm0.row(i).transpose(), f);
+         }
+      }
+      if (reads("Moments"))
+      {
+         participant.readData(meshName, "Moments", vertexIDs, dt, to_span(moments));
+         M += moments.colwise().sum().transpose();
+      }
 
-      if (displDim != -1)
+      rb.ComputeMotion(dt, F, M);
+
+      // Rigid body motion of the vertices
+      const State &s1 = rb.GetNewState();
+      const Matrix arm1 = X0*s1.R.transpose();
+
+      if (writes("Displacements"))
       {
-          participant.writeData(meshName, "Displacements", vertexIDs,
-                                to_span(rb.GetNewState().x));
+         data = arm1 - X0;
+         data.rowwise() += s1.x.transpose();
+         participant.writeData(meshName, "Displacements", vertexIDs, to_span(data));
       }
-      if (rotDim != -1)
+      if (writes("Velocities"))
       {
-          participant.writeData(meshName, "Rotations", vertexIDs,
-                                to_span(rb.GetNewState().R));
+         data = arm1*Skew(s1.w).transpose();
+         data.rowwise() += s1.v.transpose();
+         participant.writeData(meshName, "Velocities", vertexIDs, to_span(data));
       }
-      if (velDim != -1)
+      if (writes("Rotations"))
       {
-          participant.writeData(meshName, "Velocities", vertexIDs,
-                                to_span(rb.GetNewState().v));
+         rdata = RotationVector(s1.R).transpose().replicate(nVertices, 1);
+         participant.writeData(meshName, "Rotations", vertexIDs, to_span(rdata));
       }
-      if (angVelDim != -1)
+      if (writes("AngularVelocities"))
       {
-          participant.writeData(meshName, "AngularVelocities", vertexIDs, 
-                                to_span(rb.GetNewState().w));
+         rdata = s1.w.transpose().replicate(nVertices, 1);
+         participant.writeData(meshName, "AngularVelocities", vertexIDs, to_span(rdata));
       }
 
       participant.advance(dt);
 
       if (participant.requiresReadingCheckpoint())
       {
-         rb.ReloadOldState();
+         rb.ReloadOldState();   // Window not converged: back to its start
       }
       else
       {
@@ -149,5 +260,5 @@ int main(int argc, char **argv)
    }
    participant.finalize();
 
-   return 0;
+   return EXIT_SUCCESS;
 }

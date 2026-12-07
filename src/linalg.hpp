@@ -48,6 +48,17 @@ bool isSPD(const Matrix &A, double tol = 1e-12);
 Matrix Skew(const Vector &v);
 Matrix Inverse(const Matrix &A);
 
+// Moment of force f acting at arm r, defined as the dual of Skew:
+//    Moment(r, f) . w  ==  f . (Skew(w) r)    for all w
+// so that it is energy consistent with the rotation update.
+// In 3D this is the usual r x f.
+Vector Moment(const Vector &r, const Vector &f);
+
+// Rotation vector (axis * angle) of the rotation matrix R, in the
+// same convention as Skew, i.e. R = exp(Skew(RotationVector(R))).
+// 2D: 1 component, 3D: 3 components.
+Vector RotationVector(const Matrix &R);
+
 //=========================================================
 // Print routines
 //=========================================================

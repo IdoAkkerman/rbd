@@ -13,8 +13,42 @@ cmake <SOURCE_DIR> -DPRECICE_DIR=<PRECICE_DIR>
 Install via Spack 
 https://precice.org/installation-overview
 
-### Json
+### Eigen and nlohmann/json (header only)
 
-sudo apt-get install libjsoncpp-dev
+sudo apt-get install libeigen3-dev nlohmann-json3-dev
+
+Eigen is also a build requirement of preCICE. If nlohmann/json is not
+installed, CMake downloads it automatically (FetchContent).
+
+## Testing
+
+make && ctest
+
+## Running
+
+precice_rbd rbFile configFile solverName meshName
+
+The adapter accesses the received mesh `meshName` directly (`api-access="true"`
+in the preCICE configuration). Next to the `"rigid_body"` block, `rbFile` can
+contain an optional `"coupling"` block:
+
+    "coupling": {
+      "center": [0, 0, 0],
+      "read":   ["Forces", "Moments"],
+      "write":  ["Displacements", "Velocities", "Rotations", "AngularVelocities"]
+    }
+
+| Data              | Direction | Type (2D / 3D)  | Meaning (per vertex)                 |
+|-------------------|-----------|-----------------|--------------------------------------|
+| Forces            | read      | vector / vector | nodal force, summed to force and moment |
+| Moments           | read      | scalar / vector | nodal moment, summed                 |
+| Displacements     | write     | vector / vector | rigid body displacement of the vertex |
+| Velocities        | write     | vector / vector | rigid body velocity of the vertex    |
+| Rotations         | write     | scalar / vector | rotation vector of the body          |
+| AngularVelocities | write     | scalar / vector | angular velocity of the body         |
+
+`center` is the centre of rotation in the reference configuration. Default:
+read `Forces`, write `Displacements`. All listed data must be configured on the
+mesh in the preCICE configuration.
 
 
