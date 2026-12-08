@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- 2D test/example: dummy Fluid (test_coupling) and Solid (precice_rbd).
+     Implicit coupling; the Solid subcycles (dt = 0.2 in a window of 0.5). -->
+<precice-configuration>
+  <data:vector name="Forces" />
+  <data:scalar name="Moments" />
+  <data:vector name="Displacements" />
+  <data:vector name="Velocities" />
+  <data:scalar name="Rotations" />
+  <data:scalar name="AngularVelocities" />
+  <mesh name="Fluid-Mesh" dimensions="2">
+    <use-data name="Forces" />
+    <use-data name="Moments" />
+    <use-data name="Displacements" />
+    <use-data name="Velocities" />
+    <use-data name="Rotations" />
+    <use-data name="AngularVelocities" />
+  </mesh>
+  <participant name="Fluid">
+    <provide-mesh name="Fluid-Mesh" />
+    <write-data name="Forces" mesh="Fluid-Mesh" />
+    <write-data name="Moments" mesh="Fluid-Mesh" />
+    <read-data name="Displacements" mesh="Fluid-Mesh" />
+    <read-data name="Velocities" mesh="Fluid-Mesh" />
+    <read-data name="Rotations" mesh="Fluid-Mesh" />
+    <read-data name="AngularVelocities" mesh="Fluid-Mesh" />
+  </participant>
+  <participant name="Solid">
+    <receive-mesh name="Fluid-Mesh" from="Fluid" api-access="true" />
+    <read-data name="Forces" mesh="Fluid-Mesh" />
+    <read-data name="Moments" mesh="Fluid-Mesh" />
+    <write-data name="Displacements" mesh="Fluid-Mesh" />
+    <write-data name="Velocities" mesh="Fluid-Mesh" />
+    <write-data name="Rotations" mesh="Fluid-Mesh" />
+    <write-data name="AngularVelocities" mesh="Fluid-Mesh" />
+  </participant>
+  <m2n:sockets acceptor="Fluid" connector="Solid" exchange-directory="." />
+  <coupling-scheme:serial-implicit>
+    <participants first="Fluid" second="Solid" />
+    <max-time value="2.0" />
+    <time-window-size value="0.5" />
+    <max-iterations value="5" />
+    <exchange data="Forces" mesh="Fluid-Mesh" from="Fluid" to="Solid" />
+    <exchange data="Moments" mesh="Fluid-Mesh" from="Fluid" to="Solid" />
+    <exchange data="Displacements" mesh="Fluid-Mesh" from="Solid" to="Fluid" />
+    <exchange data="Velocities" mesh="Fluid-Mesh" from="Solid" to="Fluid" />
+    <exchange data="Rotations" mesh="Fluid-Mesh" from="Solid" to="Fluid" />
+    <exchange data="AngularVelocities" mesh="Fluid-Mesh" from="Solid" to="Fluid" />
+    <relative-convergence-measure limit="1e-10" data="Displacements" mesh="Fluid-Mesh" />
+  </coupling-scheme:serial-implicit>
+</precice-configuration>

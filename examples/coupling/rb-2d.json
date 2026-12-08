@@ -1,0 +1,18 @@
+{
+   "rigid_body": {
+      "dimension": 2,
+      "mass": 5.5,
+      "Ct": [[1, 0],
+             [0, 2]],
+      "Kt": [[3, 0],
+             [0, 1]],
+      "I0": [[3]],
+      "Cr_body": [[0.5]],
+      "dt": 0.2
+   },
+   "coupling": {
+      "center": [1, 2],
+      "read":  ["Forces", "Moments"],
+      "write": ["Displacements", "Velocities", "Rotations", "AngularVelocities"]
+   }
+}

@@ -1,5 +1,5 @@
 /*
-* RBD Rigid body dynamics adaptor for precice
+* RBD: rigid body dynamics adapter for preCICE
 * Copyright (C) 2025  I.Akkerman@tudelft.nl
 *
 * This program is free software: you can redistribute it and/or modify
@@ -16,319 +16,269 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include <assert.h>
+#include <algorithm>
 #include <cmath>
-#include <fstream>
-#include <json/json.h>
+#include <stdexcept>
 
 #include "state.hpp"
 
+namespace rbd
+{
+
 //=========================================================
-// Convert the angles to a rotation matrix
-// Using the Tait-Bryan version of the Euler-angels
-// Specifically the nautical or Cardan angles
+// Convert angles in radians to a rotation matrix R (body -> world: a
+// vector X in body axes is R X in world axes). Rotations are active:
+// a positive angle turns counter-clockwise about the axis.
+//
+//   2D: [angle] about z
+//   3D: [roll, pitch, yaw] = [phi, theta, psi], the standard
+//       aerospace / maritime convention (ISO, SNAME, Fossen):
+//          R = Rz(psi) Ry(theta) Rx(phi)
+//       i.e. starting from the world axes: yaw about z, then pitch
+//       about the new y axis, then roll about the newest x axis.
+//
+// AnglesFromRotation(R) is the inverse of RotationFromAngles: the
+// angles in radians, roll and yaw in (-pi, pi], pitch in [-pi/2, pi/2].
 //=========================================================
-Matrix GetRotation(const Vector &rad)
+Matrix RotationFromAngles(const Vector &angles)
 {
    Matrix R;
-   if (rad.size() == 1)
+   if (angles.size() == 1)
    {
-      Resize(2,R);
-      R[0][0] = cos(rad[0]);
-      R[0][1] = -sin(rad[0]);
-      R[1][0] = -R[0][1];
-      R[1][1] = R[0][0];
+      R.setZero(2,2);
+      R(0,0) = std::cos(angles[0]);
+      R(0,1) = -std::sin(angles[0]);
+      R(1,0) = -R(0,1);
+      R(1,1) = R(0,0);
    }
-   else if (rad.size() == 3)
+   else if (angles.size() == 3)
    {
-      Matrix Zgamma, Ybeta, Xalpha;
-
-      Resize(3, Xalpha);
-      Xalpha[0][0] = 1.0;
-      Xalpha[1][1] = cos(rad[0]);
-      Xalpha[1][2] = -sin(rad[0]);
-      Xalpha[2][1] = -Xalpha[1][2];
-      Xalpha[2][2] = Xalpha[1][1];
-
-      Resize(3, Ybeta );
-      Ybeta[0][0] = cos(rad[1]);
-      Ybeta[0][2] = sin(rad[1]);  // Flipped!!
-      Ybeta[1][1] = 1.0;
-      Ybeta[2][0] = -Ybeta[0][2];
-      Ybeta[2][2] = Ybeta[0][0];
-
-      Resize(3, Zgamma);
-      Zgamma[0][0] = cos(rad[2]);
-      Zgamma[0][1] = -sin(rad[2]);
-      Zgamma[1][0] = -Zgamma[0][1];
-      Zgamma[1][1] = Zgamma[0][0];
-      Zgamma[2][2] = 1.0;
-
-      R = Xalpha*Ybeta*Zgamma;
+      const double roll = angles[0], pitch = angles[1], yaw = angles[2];
+      R = (Eigen::AngleAxisd(yaw,   Eigen::Vector3d::UnitZ()) *
+           Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY()) *
+           Eigen::AngleAxisd(roll,  Eigen::Vector3d::UnitX())).toRotationMatrix();
    }
    else
    {
-      std::cout<<"Wrong number of angles specified";
-      abort();
+      throw std::invalid_argument("RotationFromAngles: " + std::to_string(angles.size()) +
+                                  " angles given, expected 1 (2D) or 3 (3D)");
    }
    return R;
 }
 
-Vector GetRotation(const Matrix &R)
+Vector AnglesFromRotation(const Matrix &R)
 {
-   int dim = R.size();
-   Vector theta((dim*(dim-1))/2);
-   if (R.size() == 2)
+   int dim = R.rows();
+   Vector angles((dim*(dim-1))/2);
+   if (dim == 2)
    {
-      theta[0] = atan(-R[1][0]/R[1][1]);
+      angles[0] = std::atan2(R(1,0), R(0,0));
    }
-   else if (R.size()== 3)
+   else if (dim == 3)
    {
-      theta[0] = atan2(-R[1][2],R[2][2]);
-      theta[1] = asin(R[0][2]);
-      theta[2] = atan2(-R[0][1],R[0][0]);
-      if (fabs(theta[1]) > 1.5) { std::cout<<" "<<std::endl; }
+      // R = Rz(psi) Ry(theta) Rx(phi):
+      //   R(2,0) = -sin(theta),  R(2,1) / R(2,2) = tan(phi),  R(1,0) / R(0,0) = tan(psi)
+      // Clamp: rounding can push |R(2,0)| just above 1 at 90 degrees pitch
+      angles[0] = std::atan2(R(2,1), R(2,2));
+      angles[1] = -std::asin(std::clamp(R(2,0), -1.0, 1.0));
+      angles[2] = std::atan2(R(1,0), R(0,0));
    }
    else
    {
-      abort();
+      throw std::invalid_argument("AnglesFromRotation: matrix of size " + std::to_string(dim));
    }
-   return theta;
+   return angles;
 }
 
 
 //=========================================================
-// Define the rigid body class
+// State
 //=========================================================
 State::State(int dim_)
 {
    Initialize(dim_);
 }
 
-State::State(const State &org)
+void State::Initialize(int dimension)
 {
-   dim = org.dim;
-   rdim = org.rdim;
-   t = org.t;
-   x = org.x;
-   v = org.v;
-   theta = org.theta;
-   R = org.R;
-   w = org.w;
-   I = org.I;
-}
-
-void State::Initialize(int dim_)
-{
-   dim = dim_;
+   dim = dimension;
    rdim = (dim*(dim-1))/2;
    t = 0.0;
-   Resize(dim, x);
-   Resize(dim, v);
-   Resize(rdim, w);
-   Resize(rdim, theta);
-   Resize(dim, R);
-   for (int i = 0; Vector &vec: R)
-   {
-      vec[i++] = 1.0;
-   }
-   Resize(dim, I);
+   x.setZero(dim);
+   v.setZero(dim);
+   w.setZero(rdim);
+   R.setIdentity(dim, dim);
 }
 
-void State::SetInertiaTensor(Matrix &I0)
+double State::RotationError() const
 {
-   assert(I0.size() == rdim);
-
-   if (dim == 2)
-   {
-      I = I0;
-   }
-   else if (dim == 3)
-   {
-      I = R*I0*Transpose(R);
-   }
-   else
-   {
-      abort();
-   }
+   // det(R) is not checked: an input R is checked to have det(R) > 0
+   // (Read), and the time integration cannot change its sign
+   return (R*R.transpose() - Matrix::Identity(dim, dim)).norm();
 }
 
-void State::CheckRotation(double tol) const
+bool State::CheckRotation(double tol) const
 {
-   // Check rotation matrix
-   Matrix id = R*Transpose(R);
-
-   for (int i = 0; Vector &vec: id)
-   {
-      vec[i++] -= 1.0;
-   }
-   double norm = Norm(id);
-   if (norm > tol)
-   {
-      std::cout<<" Norm = " << norm<<std::endl;
-      std::cout<<" R = "; PrintMatrix(std::cout, R);
-      Matrix id = R*Transpose(R);
-      std::cout<<" R*R^t = "; PrintMatrix(std::cout, id);
-   }
-   assert(norm < tol);
+   return RotationError() < tol;
 }
 
-bool State::Equal(const State &org, double tol) const
+StateDifference Difference(const State &a, const State &b)
 {
-   assert(dim == org.dim);
-   assert(rdim == org.rdim);
-   double dt = t - org.t;
-   Vector dx = x - org.x;
-   Vector dv = v - org.v;
-   Vector dtheta = theta - org.theta;
-   Matrix dR = R - org.R;
-   Vector dw = w - org.w;
-
-   bool check = (fabs(dt) < tol) &&
-                (Norm(dx) < tol) &&
-                (Norm(dv) < tol) &&
-                (Norm(dtheta) < tol) &&
-                (Norm(dR) < tol) &&
-                (Norm(dw) < tol);
-
-   if (!check)
+   if (a.dim != b.dim)
    {
-      std::cout<<"dt = "<<dt<<std::endl;
-      PrintVector(std::cout, dx, "dx");
-      PrintVector(std::cout, dv, "dv");
-      PrintVector(std::cout, dtheta, "dtheta");
-      PrintMatrix(std::cout, dR, "dR");
-      PrintVector(std::cout, dw, "dw");
+      throw std::invalid_argument("Difference: states differ in dimension");
    }
-
-   return check;
+   StateDifference d;
+   d.t = std::fabs(a.t - b.t);
+   d.x = (a.x - b.x).norm();
+   d.v = (a.v - b.v).norm();
+   d.w = (a.w - b.w).norm();
+   d.angle = RotationVector(a.R.transpose()*b.R).norm();
+   return d;
 }
 
-bool State::Read(std::string fileName, std::string stateName)
+bool State::ReadFile(const std::string &fileName, const std::string &block)
 {
-   std::ifstream file(fileName.c_str(), std::ifstream::binary);
-   if (!file)
-   {
-      std::cout<<"File "<<fileName<<" could not be opened!\n";
-      return false;
-   }
-   Json::Value data;
-   file >> data;
-   if (!data.isMember(stateName))
-   {
-      std::cout<<"Could not find "<<stateName<<" in file "<<fileName<<"\n";
-      return false;
-   }
-   Read(data[stateName]);
+   const Json data = ReadJsonFile(fileName);
+   if (!data.contains(block)) { return false; }
+   Read(data.at(block), block);
    return true;
 }
 
-void State::Read(Json::Value &data)
+void State::Read(const Json &data, const std::string &context)
 {
+   CheckKeys(data, {"t", "x", "v", "w", "angles_deg", "angles_rad", "R"}, context,
+             {{"radians", "angles_rad"}});
+
+   // The rotation can be specified in one way only
+   const int nRotations = data.contains("angles_deg") + data.contains("angles_rad") +
+                          data.contains("R");
+   if (nRotations > 1)
+   {
+      throw std::invalid_argument("\"" + context + "\" specifies the rotation more "
+                                  "than once: use one of angles_deg, angles_rad, R");
+   }
+
+   // Size checks with a clear message
+   auto checkSize = [&](const char *key, Eigen::Index size, Eigen::Index expected)
+   {
+      if (size != expected)
+      {
+         throw std::invalid_argument("\"" + context + "/" + key + "\" has " +
+                                     std::to_string(size) + " components, expected " +
+                                     std::to_string(expected));
+      }
+   };
+
    // Read state data -- zero if not defined
-   t = data["t"].asDouble();
+   t = 0.0;
+   ReadOptional(data, "t", t, context);
+   if (!std::isfinite(t)) { throw std::invalid_argument("\"" + context + "/t\" is not finite"); }
 
    // Displacement
-   json2vector(data, "x", x);
+   ReadOptional(data, "x", x, context);
+   checkSize("x", x.size(), dim);
 
    // Velocity
-   json2vector(data, "v", v);
+   ReadOptional(data, "v", v, context);
+   checkSize("v", v.size(), dim);
 
    // Angular Velocity
-   json2vector(data, "w", w);
+   ReadOptional(data, "w", w, context);
+   checkSize("w", w.size(), rdim);
 
    // Rotation matrix
-   if (data.isMember("angles_deg"))
+   Vector angles;
+   if (data.contains("angles_deg"))
    {
-      json2vector(data["angles_deg"], theta);
-      assert(theta.size() == rdim);
-      for (double &d: theta)
-      {
-         d *= M_PI/180;
-      }
+      ReadOptional(data, "angles_deg", angles, context);
+      checkSize("angles_deg", angles.size(), rdim);
+      angles *= EIGEN_PI/180;
 
-      R = GetRotation(theta);
+      R = RotationFromAngles(angles);
    }
-   else if (data.isMember("radians"))
+   else if (data.contains("angles_rad"))
    {
-      json2vector(data["radians"], theta);
-      assert(theta.size()  == rdim);
-      R = GetRotation(theta);
+      ReadOptional(data, "angles_rad", angles, context);
+      checkSize("angles_rad", angles.size(), rdim);
+      R = RotationFromAngles(angles);
    }
-   else if (data.isMember("R"))
+   else if (data.contains("R"))
    {
-      json2matrix(data["R"], R);
-      assert(R.size() == dim);
-      theta = GetRotation(R);
+      ReadOptional(data, "R", R, context);
+      checkSize("R", R.rows(), dim);
+      checkSize("R", R.cols(), dim);
+
+      // Accept a rotation given with limited precision, and replace it by
+      // the nearest rotation, so the simulation starts orthonormal
+      const double error = (R.transpose()*R - Matrix::Identity(dim, dim)).norm();
+      if (!(error < 1e-4) || !(R.determinant() > 0))
+      {
+         throw std::invalid_argument("\"" + context + "/R\" is not a rotation matrix (|R^T R - 1| = " +
+                                     std::to_string(error) + ", det(R) = " +
+                                     std::to_string(R.determinant()) + ")");
+      }
+      R = NearestRotation(R);
    }
    else
    {
-      Resize(dim, theta);
-      Resize(dim, R);
-      for (int i = 0; Vector &vec: R)
-      {
-         vec[i++] = 1.0;
-      }
+      R.setIdentity(dim, dim);
    }
+}
 
-   // Rotation angles
-   json2vector(data, "theta", theta);
-};
-
-void State::PrettyPrint(std::ostream &out) const
+void State::Print(std::ostream &out) const
 {
    out<<"t = "<<t<<std::endl;
    PrintVector(out, x, "x");
    PrintVector(out, v, "v");
 
-   PrintVector(out, theta, "theta");
+   PrintVector(out, AnglesFromRotation(R), "angles_rad");
    PrintMatrix(out, R, "R");
    PrintVector(out, w, "w");
 }
 
 void State::PrintJson(std::ostream &out) const
 {
-   Json::Value j(Json::objectValue);
-   j["t"] = t;
+   Json jv;
+   jv["t"] = t;
+   jv["x"] = x;
+   jv["v"] = v;
+   jv["R"] = R;
+   jv["w"] = w;
 
-   //  Json::json j;// = x;
-
-   j["x"] = to_json(x);
-   j["v"] = to_json(v);
-
-   j["theta"] = to_json(theta);
-   j["R"] = to_json(R);
-   j["w"] = to_json(w);
-
-   out<<j<<std::endl;
+   // dump() writes doubles with round-trip precision
+   out<<jv.dump(3)<<std::endl;
 }
 
-void State::PrintHeader( std::ostream &out) const
+int State::PrintHeader(std::ostream &out) const
 {
    int ii = 0;
    out<<"#"<<ii++<<":t "<<ii++<<":dt ";
-   for (int i = 0; const double &d: x) { out<<ii++<<":x_"<<i++<<" "; }
-   for (int i = 0; const double &d: v) { out<<ii++<<":v_"<<i++<<" "; }
+   for (int i = 0; i < dim; i++)  { out<<ii++<<":x_"<<i<<" "; }
+   for (int i = 0; i < dim; i++)  { out<<ii++<<":v_"<<i<<" "; }
 
-   for (int i = 0; const double &d: theta) { out<<ii++<<":theta_"<<i++<<" "; }
-   for (int i = 0; const Vector &vec: R)
+   for (int i = 0; i < rdim; i++)  { out<<ii++<<":angle_rad_"<<i<<" "; }
+   for (int i = 0; i < dim; i++)
    {
-      for (int j = 0; const double &d: vec) { out<<ii++<<":R"<<i<<j++<<" "; }
+      for (int j = 0; j < dim; j++) { out<<ii++<<":R_"<<i<<j<<" "; }
    }
-   for (int i = 0; const double &d: w) { out<<ii++<<":w_"<<i++<<" "; }
-   out<<std::endl;
+   for (int i = 0; i < rdim; i++)   { out<<ii++<<":w_"<<i<<" "; }
+   return ii;
 }
 
-void State::Print(double dt, std::ostream &out) const
+void State::PrintRow(std::ostream &out, double dt) const
 {
+   const Vector angles = AnglesFromRotation(R);
    out<<t<<" "<<dt;
-   for (const double &d: x) { out<<" "<<d; }
-   for (const double &d: v) { out<<" "<<d; }
+   for (int i = 0; i < dim; i++) { out<<" "<<x[i]; }
+   for (int i = 0; i < dim; i++) { out<<" "<<v[i]; }
 
-   for (const double &d: theta) { out<<" "<<d; }
-   for (const Vector &vec: R)
-      for (const double &d: vec) { out<<" "<<d; }
-   for (const double &d: w) { out<<" "<<d; }
-   out<<std::endl;
+   for (int i = 0; i < rdim; i++)  { out<<" "<<angles[i]; }
+   for (int i = 0; i < dim; i++)
+   {
+      for (int j = 0; j < dim; j++) { out<<" "<<R(i,j); }
+   }
+   for (int i = 0; i < rdim; i++)  { out<<" "<<w[i]; }
 }
 
+} // namespace rbd

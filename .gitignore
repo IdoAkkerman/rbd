@@ -39,3 +39,10 @@
 
 # debug information files
 *.dwo
+
+# Build directories
+build*/
+
+# Claude Code: personal, machine-specific files
+CLAUDE.local.md
+.claude/settings.local.json
