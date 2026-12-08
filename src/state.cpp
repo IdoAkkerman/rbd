@@ -26,8 +26,8 @@ namespace rbd
 {
 
 //=========================================================
-// Convert angles to a rotation matrix R (body -> world: a vector
-// X in body axes is R X in world axes). Rotations are active:
+// Convert angles in radians to a rotation matrix R (body -> world: a
+// vector X in body axes is R X in world axes). Rotations are active:
 // a positive angle turns counter-clockwise about the axis.
 //
 //   2D: [angle] about z
@@ -37,8 +37,8 @@ namespace rbd
 //       i.e. starting from the world axes: yaw about z, then pitch
 //       about the new y axis, then roll about the newest x axis.
 //
-// AnglesFromRotation(R) is the inverse of RotationFromAngles, with
-// roll and yaw in (-pi, pi] and pitch in [-pi/2, pi/2].
+// AnglesFromRotation(R) is the inverse of RotationFromAngles: the
+// angles in radians, roll and yaw in (-pi, pi], pitch in [-pi/2, pi/2].
 //=========================================================
 Matrix RotationFromAngles(const Vector &angles)
 {
@@ -107,26 +107,19 @@ void State::Initialize(int dimension)
    x.setZero(dim);
    v.setZero(dim);
    w.setZero(rdim);
-   angles.setZero(rdim);
    R.setIdentity(dim, dim);
-   I.setZero(rdim, rdim);
 }
 
-void State::SetInertiaTensor(const Matrix &I0)
+double State::RotationError() const
 {
-   if (I0.rows() != rdim || I0.cols() != rdim)
-   {
-      throw std::invalid_argument("SetInertiaTensor: I0 should be " +
-                                  std::to_string(rdim) + "x" + std::to_string(rdim));
-   }
-   I = (dim == 2) ? I0 : Matrix(R*I0*R.transpose());
+   // det(R) is not checked: an input R is checked to have det(R) > 0
+   // (Read), and the time integration cannot change its sign
+   return (R*R.transpose() - Matrix::Identity(dim, dim)).norm();
 }
 
 bool State::CheckRotation(double tol) const
 {
-   // R R^T = 1 and det(R) = +1
-   const double norm = (R*R.transpose() - Matrix::Identity(dim, dim)).norm();
-   return (norm < tol) && (std::fabs(R.determinant() - 1.0) < tol);
+   return RotationError() < tol;
 }
 
 StateDifference Difference(const State &a, const State &b)
@@ -163,7 +156,7 @@ void State::Read(const Json &data, const std::string &context)
    if (nRotations > 1)
    {
       throw std::invalid_argument("\"" + context + "\" specifies the rotation more "
-                                  "than once: use one of angles_deg, radians, R");
+                                  "than once: use one of angles_deg, angles_rad, R");
    }
 
    // Size checks with a clear message
@@ -195,6 +188,7 @@ void State::Read(const Json &data, const std::string &context)
    checkSize("w", w.size(), rdim);
 
    // Rotation matrix
+   Vector angles;
    if (data.contains("angles_deg"))
    {
       ReadOptional(data, "angles_deg", angles, context);
@@ -225,22 +219,20 @@ void State::Read(const Json &data, const std::string &context)
                                      std::to_string(R.determinant()) + ")");
       }
       R = NearestRotation(R);
-      angles = AnglesFromRotation(R);
    }
    else
    {
-      angles.setZero(rdim);
       R.setIdentity(dim, dim);
    }
 }
 
-void State::PrettyPrint(std::ostream &out) const
+void State::Print(std::ostream &out) const
 {
    out<<"t = "<<t<<std::endl;
    PrintVector(out, x, "x");
    PrintVector(out, v, "v");
 
-   PrintVector(out, angles, "angles");
+   PrintVector(out, AnglesFromRotation(R), "angles_rad");
    PrintMatrix(out, R, "R");
    PrintVector(out, w, "w");
 }
@@ -258,24 +250,25 @@ void State::PrintJson(std::ostream &out) const
    out<<jv.dump(3)<<std::endl;
 }
 
-void State::PrintHeader( std::ostream &out) const
+int State::PrintHeader(std::ostream &out) const
 {
    int ii = 0;
    out<<"#"<<ii++<<":t "<<ii++<<":dt ";
    for (int i = 0; i < dim; i++)  { out<<ii++<<":x_"<<i<<" "; }
    for (int i = 0; i < dim; i++)  { out<<ii++<<":v_"<<i<<" "; }
 
-   for (int i = 0; i < rdim; i++)  { out<<ii++<<":angle_"<<i<<" "; }
+   for (int i = 0; i < rdim; i++)  { out<<ii++<<":angle_rad_"<<i<<" "; }
    for (int i = 0; i < dim; i++)
    {
       for (int j = 0; j < dim; j++) { out<<ii++<<":R_"<<i<<j<<" "; }
    }
    for (int i = 0; i < rdim; i++)   { out<<ii++<<":w_"<<i<<" "; }
-   out<<std::endl;
+   return ii;
 }
 
 void State::PrintRow(std::ostream &out, double dt) const
 {
+   const Vector angles = AnglesFromRotation(R);
    out<<t<<" "<<dt;
    for (int i = 0; i < dim; i++) { out<<" "<<x[i]; }
    for (int i = 0; i < dim; i++) { out<<" "<<v[i]; }
@@ -286,7 +279,6 @@ void State::PrintRow(std::ostream &out, double dt) const
       for (int j = 0; j < dim; j++) { out<<" "<<R(i,j); }
    }
    for (int i = 0; i < rdim; i++)  { out<<" "<<w[i]; }
-   out<<std::endl;
 }
 
 } // namespace rbd

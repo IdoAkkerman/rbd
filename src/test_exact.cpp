@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #include "rigid_body.hpp"
@@ -57,7 +58,7 @@ void Run(RigidBody &rb, const Vector &F, const Vector &M, double dt, double t_en
          std::printf("FAIL rotation iteration not converged at t = %g\n", rb.GetOldState().t);
          failures++;
       }
-      rb.EndTimeStep();
+      rb.AcceptTimeStep();
    }
 }
 
@@ -138,7 +139,7 @@ void ConstantMoment()
       CheckClose("2D constant moment: w = M t/I",            s.w[0], 0.5, 1e-12);
       CheckClose("2D constant moment: angle = M t^2/(2I)",  RotationVector(s.R)[0], 0.25, 1e-5);
       CheckClose("2D constant moment: R(1,0) = sin(angle)",  s.R(1,0), std::sin(0.25), 1e-5);
-      CheckClose("2D constant moment: angles = angle",        s.angles[0], 0.25, 1e-5);
+      CheckClose("2D constant moment: angles = angle",        AnglesFromRotation(s.R)[0], 0.25, 1e-5);
    }
    {  // 3D, I0 = diag(1,2,3), moment about z
       Json j = Body(3);
@@ -190,18 +191,22 @@ void RotationalSpring()
 //---------------------------------------------------------
 void TorqueFree()
 {
+   const Matrix I0 = Eigen::Vector3d(1, 2, 3).asDiagonal();
    Json j = Body(3);
-   j["I0"] = Matrix(Eigen::Vector3d(1, 2, 3).asDiagonal());
+   j["I0"] = I0;
    j["initial_condition"] = {{"w", {0.1, 2.0, 0.1}}};
    RigidBody rb(j);
 
-   const State &s = rb.GetOldState();
-   const Vector L0 = s.I*s.w;
-   const double E0 = 0.5*s.w.dot(s.I*s.w);
+   // Inertia in world axes, computed here independently of RigidBody
+   const State &s = rb.GetOldState();   // follows the state of rb
+   auto inertia = [&] { return Matrix(s.R*I0*s.R.transpose()); };
+
+   const Vector L0 = inertia()*s.w;
+   const double E0 = 0.5*s.w.dot(inertia()*s.w);
    Run(rb, Vector::Zero(3), Vector::Zero(3), 0.01, 20.0);
 
-   const Vector L = s.I*s.w;
-   const double E = 0.5*s.w.dot(s.I*s.w);
+   const Vector L = inertia()*s.w;
+   const double E = 0.5*s.w.dot(inertia()*s.w);
    CheckClose("3D torque free: |L - L0|/|L0|", (L - L0).norm()/L0.norm(), 0.0, 1e-12);
    CheckClose("3D torque free: |E - E0|/E0",   std::fabs(E - E0)/E0,      0.0, 1e-5);
    CheckClose("3D torque free: |R R^T - 1|",
@@ -247,7 +252,8 @@ void InputAngles()
    {
       State s(2);
       s.Read(Json::object());
-      Check("2D no rotation given: angles has 1 component", s.angles.size() == 1, s.angles.size(), 1);
+      const Vector a = AnglesFromRotation(s.R);
+      Check("2D no rotation given: angles has 1 component", a.size() == 1, a.size(), 1);
    }
 }
 
@@ -287,8 +293,8 @@ void AngleConvention()
 }
 
 //---------------------------------------------------------
-// Conventions: Skew(w) a = w x a, Moment = r x f, and Moment is
-// the dual of Skew: Moment(r,f).w = f.(Skew(w) r)
+// Conventions: Skew(w) a = w x a, Moment = r x f, and the power of
+// the moment equals the power of the force: Moment(r,f).w = f.(Skew(w) r)
 //---------------------------------------------------------
 void Conventions()
 {
@@ -333,7 +339,7 @@ void LinearLoad()
       {
          const double t0 = i*dt, t1 = (i + 1)*dt;
          rb.ComputeMotion(dt, Load(t0*F0, t0*M0), Load(t1*F0, t1*M0));
-         rb.EndTimeStep();
+         rb.AcceptTimeStep();
       }
       v = rb.GetOldState().v[0];
       x = rb.GetOldState().x[0];
@@ -363,10 +369,10 @@ void LoadMoment()
    X << 1, 0, 0,   0, 2, -1,   0.5, 0.5, 3;
    f << 0, 1, 2,   -1, 0, 4,   3, -2, 1;
 
-   Load L(3);
+   Load L = Load::FromPointForces(f, X);
    L.M << 0.1, 0.2, 0.3;
-   L.F = f.colwise().sum().transpose();
-   L.B = f.transpose()*X;
+   CheckClose("3D Load::FromPointForces: F = sum f_i",
+              (L.F - f.colwise().sum().transpose()).norm(), 0.0, 1e-15);
 
    Vector M = L.M;
    for (int i = 0; i < 3; i++)
@@ -402,16 +408,16 @@ double PendulumReference(double T)
 double PendulumError(double dt, double ref)
 {
    RigidBody rb(Body(2));
-   Load L(2);
-   Vector X(2), f(2);
+   Matrix X(1, 2), f(1, 2);
    X << 1, 0;
    f << 0, -1;
-   L.B = f*X.transpose();
+   Load L = Load::FromPointForces(f, X);
+   L.F.setZero();                          // the pivot carries the force
    const int n = static_cast<int>(std::lround(2.0/dt));
    for (int i = 0; i < n; i++)
    {
       rb.ComputeMotion(dt, L, L);
-      rb.EndTimeStep();
+      rb.AcceptTimeStep();
    }
    return std::fabs(RotationVector(rb.GetOldState().R)[0] - ref);
 }
@@ -547,14 +553,14 @@ void Convergence()
    j["initial_condition"] = {{"w", {0.1, 2.0, 0.1}}};
 
    RigidBody rb(j);
-   const StepInfo info = rb.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3));
+   const IterationInfo info = rb.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3));
    Check("3D rotation iteration converges", info.converged && info.iterations < 20,
          info.iterations, 20);
    Check("3D rotation iteration: reported change below tolerance",
          info.change < 1e-12, info.change, 1e-12);
 
    RigidBody rb1(j);
-   const StepInfo info1 = rb1.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3), 1);
+   const IterationInfo info1 = rb1.ComputeMotion(0.05, Vector::Zero(3), Vector::Zero(3), 1);
    Check("3D rotation iteration, maxIterations = 1: reports failure", !info1.converged,
          info1.converged, 0);
 
@@ -564,8 +570,8 @@ void Convergence()
    big["max_rotation_per_step"] = 100.0;
    big["initial_condition"] = {{"w", {0.5, 3.0, 0.5}}};
    RigidBody rb2(big);
-   const StepInfo full = rb2.ComputeMotion(1.6, Vector::Zero(3), Vector::Zero(3));
-   const StepInfo half = rb2.ComputeMotion(0.8, Vector::Zero(3), Vector::Zero(3));
+   const IterationInfo full = rb2.ComputeMotion(1.6, Vector::Zero(3), Vector::Zero(3));
+   const IterationInfo half = rb2.ComputeMotion(0.8, Vector::Zero(3), Vector::Zero(3));
    Check("3D too large step: not converged", !full.converged, full.change, 0);
    Check("3D too large step, halved: converged", half.converged, half.change, 1e-12);
 }
@@ -644,7 +650,7 @@ void StateIO()
    s.Read(Json::parse(ss.str()), "round trip");
    const State &o = rb.GetOldState();
    const double diff = std::fabs(s.t - o.t) + (s.x - o.x).norm() + (s.v - o.v).norm() +
-                       (s.w - o.w).norm() + (s.R - o.R).norm() + (s.angles - o.angles).norm();
+                       (s.w - o.w).norm() + (s.R - o.R).norm();
    CheckClose("PrintJson -> Read round trip", diff, 0, 1e-14);
 }
 
@@ -675,6 +681,48 @@ void NearestRotationTest()
               (s.R.transpose()*s.R - Matrix::Identity(3, 3)).norm(), 0, 1e-14);
 }
 
+//---------------------------------------------------------
+// Orthogonality: State::RotationError and RigidBody::Reorthogonalize
+//---------------------------------------------------------
+void Orthogonality()
+{
+   {  // R = (1 + e) 1: R R^T - 1 = ((1 + e)^2 - 1) 1, Frobenius norm sqrt(3) times that
+      State s(3);
+      const double e = 1e-3;
+      s.R *= 1 + e;
+      CheckClose("3D RotationError of (1 + e) 1", s.RotationError(),
+                 std::sqrt(3.0)*((1 + e)*(1 + e) - 1), 1e-15);
+      Check("3D CheckRotation of (1 + e) 1: false", !s.CheckRotation(1e-6), s.RotationError(), 1e-6);
+   }
+
+   Json j = Body(3);
+   j["I0"] = Matrix(Eigen::Vector3d(1, 2, 3).asDiagonal());
+   j["initial_condition"] = {{"w", {0.1, 2.0, 0.1}}};
+   RigidBody rb(j);
+   Run(rb, Vector::Zero(3), Vector::Zero(3), 0.01, 5.0);
+   const Matrix R = rb.GetOldState().R;
+   const double error = rb.GetOldState().RotationError();
+   // The accumulated error is only round-off, so it cannot drop much; a
+   // large deviation is tested for NearestRotation itself (see above)
+   rb.Reorthogonalize();
+   CheckClose("3D Reorthogonalize: RotationError after", rb.GetOldState().RotationError(), 0.0, 1e-14);
+   Check("3D Reorthogonalize: R changes by at most RotationError before",
+         (rb.GetOldState().R - R).norm() <= error + 1e-15, (rb.GetOldState().R - R).norm(), error);
+   CheckClose("3D Reorthogonalize: new state has the same R",
+              (rb.GetNewState().R - rb.GetOldState().R).norm(), 0.0, 0.0);
+}
+
+//---------------------------------------------------------
+// Invalid sizes for Load::FromPointForces are rejected
+//---------------------------------------------------------
+void PointForcesSizes()
+{
+   bool thrown = false;
+   try { Load::FromPointForces(Matrix::Zero(4, 3), Matrix::Zero(3, 3)); }
+   catch (const std::invalid_argument &) { thrown = true; }
+   Check("Load::FromPointForces, 4 forces and 3 arms: throws", thrown, thrown, 1);
+}
+
 }
 
 int main()
@@ -698,6 +746,8 @@ int main()
    Checkpoint();
    StateIO();
    NearestRotationTest();
+   Orthogonality();
+   PointForcesSizes();
 
    std::printf("\n%d failure(s)\n", failures);
    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

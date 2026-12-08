@@ -115,7 +115,7 @@ Vector Axial(const Matrix &S)
 }
 
 //=========================================================
-// Moment: dual of Skew
+// Moment of a force: r x f
 //=========================================================
 Vector Moment(const Vector &r, const Vector &f)
 {
@@ -126,7 +126,7 @@ Vector Moment(const Vector &r, const Vector &f)
    Vector M;
    if (r.size() == 2)
    {
-      // f . (Skew(w) r) = w (r_x f_y - r_y f_x), i.e. (r x f)_z
+      // r and f in the xy-plane: r x f = (0, 0, r_x f_y - r_y f_x)
       M.resize(1);
       M[0] = r[0]*f[1] - r[1]*f[0];
    }

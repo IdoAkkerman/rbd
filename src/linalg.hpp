@@ -70,10 +70,10 @@ Matrix NearestRotation(const Matrix &A);
 Matrix Skew(const Vector &v);
 Vector Axial(const Matrix &S);   // Inverse of Skew: Axial(Skew(v)) = v
 
-// Moment of a force f acting at arm r: r x f (in 2D its z-component).
-// It is the dual of Skew, Moment(r, f) . w = f . (Skew(w) r) for all w:
-// the power of the moment equals the power of the force, so the moment
-// is consistent with the rotation update.
+// Moment of a force f acting at arm r: the cross product r x f.
+// In 2D, think of r and f as 3D vectors in the xy-plane (z = 0): then
+// r x f points in the z-direction, and the 2D moment is its
+// z-component r_x f_y - r_y f_x (positive counter-clockwise).
 Vector Moment(const Vector &r, const Vector &f);
 
 // Rotation vector of the rotation matrix R: the axis of rotation times

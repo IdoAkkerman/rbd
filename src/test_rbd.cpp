@@ -107,13 +107,19 @@ int run(int argc, char **argv)
 
    std::ofstream fs("output.txt");
    rb.GetOldState().PrintHeader(fs);
+   fs<<"\n";
    rb.GetOldState().PrintRow(fs, 0.0);
-   if (verbose) { rb.GetOldState().PrettyPrint(std::cout); }
+   fs<<"\n";
+   if (verbose)
+   {
+      rb.Print(std::cout);
+      rb.GetOldState().Print(std::cout);
+   }
 
    for (int i = 0; i < nSteps; i++)
    {
       const double dt = rb.MaxTimeStep();
-      const StepInfo info = rb.ComputeMotion(dt, forces, moments);
+      const IterationInfo info = rb.ComputeMotion(dt, forces, moments);
       if (!info.converged)
       {
          std::cerr<<"Step "<<i+1<<": rotation iteration not converged (change "
@@ -122,17 +128,19 @@ int run(int argc, char **argv)
       }
       if (!rb.GetNewState().CheckRotation(1e-12))
       {
-         std::cerr<<"Step "<<i+1<<": R is not a rotation matrix\n";
+         std::cerr<<"Step "<<i+1<<": R is not a rotation matrix (|R R^T - 1| = "
+                  <<rb.GetNewState().RotationError()<<")\n";
          PrintMatrix(std::cerr, rb.GetNewState().R, "R");
          return -5;
       }
-      rb.EndTimeStep();
+      rb.AcceptTimeStep();
       rb.GetOldState().PrintRow(fs, dt);
+      fs<<"\n";
 
       if (verbose)
       {
          std::cout<<"=== step "<<i+1<<", dt = "<<dt<<", "<<info.iterations<<" iterations\n";
-         rb.GetOldState().PrettyPrint(std::cout);
+         rb.GetOldState().Print(std::cout);
       }
    }
 

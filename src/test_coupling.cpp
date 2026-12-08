@@ -150,9 +150,7 @@ int run(int argc, char **argv)
    auto load = [&](double t)
    {
       const double scale = std::min(t/windowSize, 1.0);
-      Load L(dim);
-      L.F = scale*s.f.colwise().sum().transpose();
-      L.B = scale*s.f.transpose()*X0;
+      Load L = Load::FromPointForces(scale*s.f, X0);
       L.M = scale*s.m.colwise().sum().transpose();
       return L;
    };
@@ -169,7 +167,7 @@ int run(int argc, char **argv)
             std::printf("FAIL reference: rotation iteration not converged\n");
             failures++;
          }
-         rb.EndTimeStep();
+         rb.AcceptTimeStep();
          remaining -= dt;
       }
    }

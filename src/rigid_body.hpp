@@ -63,7 +63,7 @@ namespace rbd
 //      Q = Skew((w_old + w_new)/2),
 //   which keeps R exactly orthogonal. Since I, C, K and the moments
 //   depend on the unknown R_new, the step is a fixed-point
-//   iteration on R_new (see StepInfo).
+//   iteration on R_new (see IterationInfo).
 // Both parts are second-order accurate in dt; for constant loads
 // the free translation is integrated exactly.
 //=========================================================
@@ -71,24 +71,38 @@ namespace rbd
 //=========================================================
 // Load on the body at one instant in time
 //
-//   F : resultant force (world axes)
-//   M : pure moment, independent of the orientation (world axes)
-//   B : moment of the forces, B = sum_i f_i X_i^T, with f_i a
-//       force acting at the point X_i (relative to the center of
-//       mass, in the reference configuration)
+//   F : resultant force, the sum of all forces (world axes)
+//   M : pure moment (a couple), independent of the orientation
+//       (world axes)
+//   B : first moment of the forces (arms in the reference
+//       configuration), B = sum_i f_i X_i^T, with f_i a force
+//       acting at the point X_i (relative to the center of mass, in
+//       the reference configuration). B is a two-point tensor: the
+//       force f_i is in world axes, the arm X_i in the reference
+//       configuration. B itself is not a moment, but it gives the
+//       moment for any rotation R (below).
 //
-// In the configuration with rotation R the total moment is
+// In the configuration with rotation R the arm of f_i is R X_i, and
+// the total moment is
 //   M + sum_i (R X_i) x f_i  =  M + Axial(B R^T - R B^T)
-// which lets the integrator evaluate it at the unknown new R.
+// which follows from Skew(a x b) = b a^T - a b^T with a = R X_i,
+// b = f_i. This lets the integrator evaluate the moment at the
+// unknown new R.
 //=========================================================
 struct Load
 {
-   Vector F, M;
-   Matrix B;
+   Vector F;   // Resultant force (world axes)
+   Vector M;   // Pure moment (world axes)
+   Matrix B;   // First moment of the forces (arms in the reference configuration)
 
    Load() = default;
    explicit Load(int dim);                        // Zero load
    Load(const Vector &F_, const Vector &M_);      // No moment arms (B = 0)
+
+   // Load of point forces: row i of `forces` acts at row i of `arms`
+   // (n x dim each). The arms are relative to the center of mass, in the
+   // reference configuration. Gives F and B; M = 0.
+   static Load FromPointForces(const Matrix &forces, const Matrix &arms);
 
    Vector TotalMoment(const Matrix &R) const;     // Total moment at R
 };
@@ -97,7 +111,7 @@ struct Load
 // Outcome of one time step (the library does not print: the
 // caller decides what to do, e.g. retry with a smaller step)
 //=========================================================
-struct StepInfo
+struct IterationInfo
 {
    bool converged = false;   // rotation iteration converged
    int iterations = 0;       // number of rotation iterations used
@@ -108,7 +122,7 @@ struct StepInfo
 // A rigid body: its properties (mass, inertia, damping, stiffness)
 // and its state at the start (state_old) and the end (state_new) of
 // the current time step. A step is computed with ComputeMotion and
-// accepted with EndTimeStep.
+// accepted with AcceptTimeStep.
 //=========================================================
 class RigidBody
 {
@@ -138,16 +152,17 @@ private:
    State state_old, state_new;   // State at the start and the end of the time step
    State state_checkpoint;       // State saved by SaveCheckpoint
 
-   // Common part of the constructors
-   void Construct(const Json &data);
+   // Inertia about the center of mass in the configuration with
+   // rotation R, in world axes: R I0 R^T
+   Matrix Inertia(const Matrix &R) const;
 
    // Total rotational damping in the configuration with rotation R:
    // Cr + R Cr_body R^T
-   Matrix Damping(const Matrix &R) const;
+   Matrix RotationalDamping(const Matrix &R) const;
 
    // Total rotational stiffness in the configuration with rotation R:
    // Kr + R Kr_body R^T, acting on the rotation vector
-   Matrix Stiffness(const Matrix &R) const;
+   Matrix RotationalStiffness(const Matrix &R) const;
 
 public:
    // Constructors (throw std::invalid_argument for invalid input)
@@ -179,15 +194,19 @@ public:
    // change in R dropped below tol within maxIterations iterations. If
    // not, state_new is inaccurate: retry with a smaller dt (state_old
    // is unchanged, so this is always possible).
-   StepInfo ComputeMotion(double dt, const Load &L0, const Load &L1,
+   IterationInfo ComputeMotion(double dt, const Load &L0, const Load &L1,
                           int maxIterations = 100, double tol = 1e-12);
 
    // Constant force F and moment M over the time step
-   StepInfo ComputeMotion(double dt, const Vector &F, const Vector &M,
+   IterationInfo ComputeMotion(double dt, const Vector &F, const Vector &M,
                           int maxIterations = 100, double tol = 1e-12);
 
    // Accept the time step: state_new becomes state_old
-   void EndTimeStep()    { state_old = state_new; }
+   void AcceptTimeStep()    { state_old = state_new; }
+
+   // Replace R of the accepted state by the nearest rotation, to remove
+   // accumulated round-off (see State::RotationError)
+   void Reorthogonalize();
 
    // Checkpointing for implicit coupling: save state_old at the start of
    // a coupling window, and go back to it to repeat the window

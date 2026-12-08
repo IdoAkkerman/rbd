@@ -26,7 +26,7 @@ full verification.
 ## Rules
 
 - Library code does not print, exit or read files implicitly: it returns
-  results (e.g. `StepInfo`) or throws (`std::invalid_argument` for invalid
+  results (e.g. `IterationInfo`) or throws (`std::invalid_argument` for invalid
   input, naming the json key). Printing and policy (tolerances, retries)
   belong to the programs (`precice_rbd`, `test_*`).
 - Naming: PascalCase functions and types, camelCase variables, one underscore

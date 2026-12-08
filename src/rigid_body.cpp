@@ -44,6 +44,22 @@ Load::Load(const Vector &F_, const Vector &M_) : Load(static_cast<int>(F_.size()
    M = M_;
 }
 
+Load Load::FromPointForces(const Matrix &forces, const Matrix &arms)
+{
+   const auto dim = forces.cols();
+   if ((dim != 2 && dim != 3) || arms.cols() != dim || arms.rows() != forces.rows())
+   {
+      throw std::invalid_argument("Load::FromPointForces: forces (" +
+                                  std::to_string(forces.rows()) + "x" + std::to_string(dim) +
+                                  ") and arms (" + std::to_string(arms.rows()) + "x" +
+                                  std::to_string(arms.cols()) + ") should both be n x 2 or n x 3");
+   }
+   Load L(static_cast<int>(dim));
+   L.F = forces.colwise().sum().transpose();   // sum_i f_i
+   L.B = forces.transpose()*arms;              // sum_i f_i X_i^T
+   return L;
+}
+
 Vector Load::TotalMoment(const Matrix &R) const
 {
    return M + Axial(B*R.transpose() - R*B.transpose());
@@ -59,32 +75,41 @@ void Require(bool ok, const std::string &msg)
    if (!ok) { throw std::invalid_argument("rigid_body: " + msg); }
 }
 
-std::string Size(int n) { return std::to_string(n) + "x" + std::to_string(n); }
-
 // Read an optional n x n matrix (zero if absent)
-void ReadSquare(const Json &data, const char *key, int n, Matrix &A)
+void ReadOptionalSquareMatrix(const Json &data, const char *key, int n, Matrix &A)
 {
    A.setZero(n, n);
    ReadOptional(data, key, A, "rigid_body");
    Require(A.rows() == n && A.cols() == n,
-           std::string(key) + " should be " + Size(n));
+           std::string(key) + " should be " + std::to_string(n) + "x" + std::to_string(n));
    Require(A.allFinite(), std::string(key) + " is not finite");
 }
 
 // Read an optional positive number
-double ReadPositive(const Json &data, const char *key, double def)
+double ReadOptionalPositiveDouble(const Json &data, const char *key, double def)
 {
    double value = def;
    ReadOptional(data, key, value, "rigid_body");
    Require(std::isfinite(value) && value > 0, std::string(key) + " should be positive");
    return value;
 }
+
+// The json object `block` of the file `fileName`
+Json ReadBlock(const std::string &fileName, const std::string &block)
+{
+   const Json input = ReadJsonFile(fileName);
+   if (!input.contains(block))
+   {
+      throw std::invalid_argument("no \"" + block + "\" in file " + fileName);
+   }
+   return input.at(block);
+}
 }
 
 //=========================================================
-// Common part of the constructors
+// Constructors
 //=========================================================
-void RigidBody::Construct(const Json &data)
+RigidBody::RigidBody(const Json &data)
 {
    CheckKeys(data, {"dimension", "mass", "Ct", "Kt", "I0", "Cr", "Cr_body", "Kr", "Kr_body",
                     "dt", "max_rotation_per_step", "initial_condition"}, "rigid_body",
@@ -99,30 +124,30 @@ void RigidBody::Construct(const Json &data)
 
    // Translational parameters
    Require(data.contains("mass"), "mass is required");
-   m = ReadPositive(data, "mass", 0.0);
+   m = ReadOptionalPositiveDouble(data, "mass", 0.0);
 
-   ReadSquare(data, "Ct", dim, Ct);
-   ReadSquare(data, "Kt", dim, Kt);
+   ReadOptionalSquareMatrix(data, "Ct", dim, Ct);
+   ReadOptionalSquareMatrix(data, "Kt", dim, Kt);
 
    // Rotational parameters
    Require(data.contains("I0"), "I0 is required");
-   ReadSquare(data, "I0", rdim, I0);
+   ReadOptionalSquareMatrix(data, "I0", rdim, I0);
    Require(IsSPD(I0), "I0 should be symmetric positive definite");
    I0 = 0.5*(I0 + I0.transpose());   // Remove rounding asymmetry
 
    // Rotational damping: in world axes (Cr) and/or in body axes (Cr_body)
-   ReadSquare(data, "Cr", rdim, Cr);
-   ReadSquare(data, "Cr_body", rdim, Cr_body);
+   ReadOptionalSquareMatrix(data, "Cr", rdim, Cr);
+   ReadOptionalSquareMatrix(data, "Cr_body", rdim, Cr_body);
 
    // Rotational stiffness, acting on the rotation vector
    // in world axes (Kr) and/or in body axes (Kr_body)
    hasRotationalStiffness = data.contains("Kr") || data.contains("Kr_body");
-   ReadSquare(data, "Kr", rdim, Kr);
-   ReadSquare(data, "Kr_body", rdim, Kr_body);
+   ReadOptionalSquareMatrix(data, "Kr", rdim, Kr);
+   ReadOptionalSquareMatrix(data, "Kr_body", rdim, Kr_body);
 
    // Integration parameters
-   dt_max    = ReadPositive(data, "dt", 9999999.0);
-   maxRotationPerStep = ReadPositive(data, "max_rotation_per_step", 0.5);
+   dt_max    = ReadOptionalPositiveDouble(data, "dt", 9999999.0);
+   maxRotationPerStep = ReadOptionalPositiveDouble(data, "max_rotation_per_step", 0.5);
 
    // Initialize states
    state_new.Initialize(dim);
@@ -132,24 +157,11 @@ void RigidBody::Construct(const Json &data)
    {
       state_old.Read(data.at("initial_condition"), "initial_condition");
    }
-   state_old.SetInertiaTensor(I0);
-
-}
-
-// Constructors
-RigidBody::RigidBody(const Json &data)
-{
-   Construct(data);
 }
 
 RigidBody::RigidBody(const std::string &fileName, const std::string &block)
+   : RigidBody(ReadBlock(fileName, block))
 {
-   const Json input = ReadJsonFile(fileName);
-   if (!input.contains(block))
-   {
-      throw std::invalid_argument("no \"" + block + "\" in file " + fileName);
-   }
-   Construct(input.at(block));
 }
 
 // Print
@@ -166,16 +178,27 @@ void RigidBody::Print(std::ostream &out) const
    PrintMatrix(out, Cr_body, "Cr_body");
    PrintMatrix(out, Kr, "Kr");
    PrintMatrix(out, Kr_body, "Kr_body");
+
+   // Integration parameters
+   out<<"dt = "<<dt_max<<std::endl;
+   out<<"max_rotation_per_step = "<<maxRotationPerStep<<std::endl;
 }
 
-Matrix RigidBody::Damping(const Matrix &R) const
+Matrix RigidBody::Inertia(const Matrix &R) const
+{
+   // In 2D the rotation is about the fixed z-axis: I = I0
+   if (dim == 2) { return I0; }
+   return R*I0*R.transpose();
+}
+
+Matrix RigidBody::RotationalDamping(const Matrix &R) const
 {
    // In 2D the rotation is about the fixed z-axis: both are the same
    if (dim == 2) { return Cr + Cr_body; }
    return Cr + R*Cr_body*R.transpose();
 }
 
-Matrix RigidBody::Stiffness(const Matrix &R) const
+Matrix RigidBody::RotationalStiffness(const Matrix &R) const
 {
    // In 2D the rotation is about the fixed z-axis: both are the same
    if (dim == 2) { return Kr + Kr_body; }
@@ -189,7 +212,7 @@ double RigidBody::MaxTimeStep() const
 }
 
 // Time integration routine, constant load
-StepInfo RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
+IterationInfo RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
                                   int maxIterations, double tol)
 {
    const Load L(F, M);
@@ -197,7 +220,7 @@ StepInfo RigidBody::ComputeMotion(double dt, const Vector &F, const Vector &M,
 }
 
 // Time integration routine
-StepInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
+IterationInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
                                   int maxIterations, double tol)
 {
    for (const Load *L: {&L0, &L1})
@@ -253,20 +276,20 @@ StepInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
    // Rotation (see rigid_body.hpp): fixed-point iteration on R_new
    //------------------------------------------------------
    // Terms at the start of the time step, which do not change
-   const Vector rv_old = RotationVector(state_old.R);    // rotation vector
-   const Vector M_old  = L0.TotalMoment(state_old.R);    // applied moment
-   const Matrix C_old  = Damping(state_old.R);           // damping matrix
-   const Vector S_old  = hasRotationalStiffness          // spring moment K rv
-                         ? Vector(Stiffness(state_old.R)*rv_old) : Vector();
+   const Vector rv_old = RotationVector(state_old.R);     // rotation vector
+   const Vector M_old  = L0.TotalMoment(state_old.R);     // applied moment
+   const Matrix I_old  = Inertia(state_old.R);            // inertia
+   const Matrix C_old  = RotationalDamping(state_old.R);  // damping matrix
+   const Vector S_old  = hasRotationalStiffness           // spring moment K rv
+                         ? Vector(RotationalStiffness(state_old.R)*rv_old) : Vector();
 
-   StepInfo info;
+   IterationInfo info;
    for (int iter = 0; iter < maxIterations; iter++)
    {
       info.iterations = iter + 1;
 
       // Inertia and damping at the current estimate of R_new
-      state_new.SetInertiaTensor(I0);
-      const Matrix I_inv = Inverse(state_new.I + (0.5*dt)*Damping(state_new.R));
+      const Matrix I_inv = Inverse(Inertia(state_new.R) + (0.5*dt)*RotationalDamping(state_new.R));
 
       // Moment averaged over the time step (trapezoidal rule), the
       // moment at the end evaluated at the current estimate of R_new
@@ -274,26 +297,33 @@ StepInfo RigidBody::ComputeMotion(double dt, const Load &L0, const Load &L1,
       if (hasRotationalStiffness)
       {
          // Spring moment -K(R) rv, with rv the rotation vector
-         M_avg -= 0.5*(S_old + Stiffness(state_new.R)*RotationVector(state_new.R));
+         M_avg -= 0.5*(S_old + RotationalStiffness(state_new.R)*RotationVector(state_new.R));
       }
 
       // Angular momentum balance:
       //   (I_new + dt/2 C_new) w_new = (I_old - dt/2 C_old) w_old + dt M_avg
-      state_new.w = I_inv*((state_old.I - (0.5*dt)*C_old)*state_old.w + dt*M_avg);
+      state_new.w = I_inv*((I_old - (0.5*dt)*C_old)*state_old.w + dt*M_avg);
 
       // Cayley update: R_new = (1 - dt/2 Q)^-1 (1 + dt/2 Q) R_old
       const Matrix Q = Skew(0.5*(state_new.w + state_old.w));
       const Matrix R_next = Inverse(eye - (0.5*dt)*Q)*(eye + (0.5*dt)*Q)*state_old.R;
 
+      // Converged: keep the R that I_new w_new was computed with (it
+      // differs from R_next by less than tol). The next step then starts
+      // from I(R) w with the same R, so without moments and damping the
+      // angular momentum I w is conserved to round-off.
       info.change = (state_new.R - R_next).norm();
-      state_new.R = R_next;
-
       if (info.change < tol) { info.converged = true; break; }
+      state_new.R = R_next;
    }
 
-   // Angles of R, for output only
-   state_new.angles = AnglesFromRotation(state_new.R);
    return info;
+}
+
+void RigidBody::Reorthogonalize()
+{
+   state_old.R = NearestRotation(state_old.R);
+   state_new.R = state_old.R;
 }
 
 } // namespace rbd

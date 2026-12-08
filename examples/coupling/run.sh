@@ -28,7 +28,14 @@ wait $solid
 solid_status=$?
 
 grep -E "^(PASS|FAIL|[23]D:)|failure" fluid.log
-if [ $fluid_status -ne 0 ] || [ $solid_status -ne 0 ]; then
+
+# The adapter's output: a header and more than the initial row, and the final state
+output_status=0
+if [ "$(wc -l < rbd_output.txt 2>/dev/null || echo 0)" -lt 3 ] || [ ! -s rbd_output.json ]; then
+   echo "FAIL adapter output rbd_output.txt / rbd_output.json missing or incomplete"
+   output_status=1
+fi
+if [ $fluid_status -ne 0 ] || [ $solid_status -ne 0 ] || [ $output_status -ne 0 ]; then
    echo "Fluid exit status $fluid_status, Solid exit status $solid_status"
    echo "--- Solid log (tail) ---"; tail -n 20 solid.log
    echo "--- Fluid log (tail) ---"; tail -n 20 fluid.log

@@ -27,7 +27,7 @@ namespace rbd
 {
 
 //=========================================================
-// Conversion between angles and the rotation matrix R
+// Conversion between angles (in radians) and the rotation matrix R
 // (convention: see state.cpp and the README)
 //   2D: [angle]               counter-clockwise about z
 //   3D: [roll, pitch, yaw]    R = Rz(yaw) Ry(pitch) Rx(roll)
@@ -36,29 +36,28 @@ Matrix RotationFromAngles(const Vector &angles);
 Vector AnglesFromRotation(const Matrix &R);
 
 //=========================================================
-// State of a rigid body at one instant in time. All vectors are in
-// world axes. In 2D, rdim = 1 and w, angles, I have one component.
+// State of a rigid body at one instant in time: plain data, the
+// time integration is in RigidBody. All vectors are in world axes.
+// In 2D, rdim = 1 and w has one component.
 //=========================================================
-class State
+struct State
 {
-public:
    int dim = 0;        // Spatial dimension: 2 or 3
    int rdim = 0;       // Rotational dimension: 1 (2D) or 3 (3D)
    double t = 0.0;     // Time
    Vector x, v;        // Displacement and velocity of the center of mass
    Matrix R;           // Rotation matrix, body -> world axes (dim x dim)
-   Vector angles;      // Angles of R, for output only (see AnglesFromRotation)
    Vector w;           // Angular velocity
-   Matrix I;           // Inertia in the current configuration: R I0 R^T
 
    State() = default;
    explicit State(int dim_);
 
    // At rest at the origin, not rotated, for the given dimension
    void Initialize(int dimension);
-   // Set I from the inertia in body axes I0, for the current R
-   void SetInertiaTensor(const Matrix &I0);
-   // R orthogonal and det(R) = 1, within tol
+   // Deviation of R from a rotation: |R R^T - 1| (Frobenius norm).
+   // The time integration keeps R a rotation up to round-off.
+   double RotationError() const;
+   // RotationError() < tol
    bool CheckRotation(double tol = 1e-12) const;
 
    // Read the state from the json object `data`; `context` names it in
@@ -73,10 +72,13 @@ public:
    void Read(const std::string &, const std::string & = "") = delete;
 
    // Output: readable, as json (a state block for an input file), and
-   // as one row of a table (the column names are given by PrintHeader)
-   void PrettyPrint(std::ostream &out = std::cout) const;
+   // as one row of a table. The angles (radians, see AnglesFromRotation)
+   // are computed from R. PrintHeader writes the column names and
+   // returns the number of columns; PrintHeader and PrintRow do not end
+   // the line, so the caller can append columns of its own.
+   void Print(std::ostream &out = std::cout) const;
    void PrintJson(std::ostream &out = std::cout) const;
-   void PrintHeader(std::ostream &out) const;
+   int PrintHeader(std::ostream &out) const;
    void PrintRow(std::ostream &out, double dt) const;
 };
 

@@ -16,8 +16,12 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -49,7 +53,9 @@ using namespace rbd;
 //                                         // reference configuration
 //       "read"   : ["Forces", "Moments"],
 //       "write"  : ["Displacements", "Velocities",
-//                   "Rotations", "AngularVelocities"]
+//                   "Rotations", "AngularVelocities"],
+//       "output" : "rbd_output.txt",      // motion of the body
+//       "rotation_tolerance" : 1e-10      // see below
 //     }
 //   }
 //
@@ -75,6 +81,16 @@ using namespace rbd;
 // step and averaged by the integrator (trapezoidal rule). The
 // moment of the forces is evaluated by the integrator in the
 // rotated configuration (see Load).
+//
+// Output: the file "output" gets one row per accepted time step:
+// the state (State::PrintRow), the force F and the moment M at the
+// end of the step (world axes) and the number of rotation
+// iterations. At the end, the final state is written as json to the
+// same name with extension .json (usable as initial_condition).
+//
+// After each accepted step, R is checked: if |R R^T - 1| exceeds
+// "rotation_tolerance", R is replaced by the nearest rotation and a
+// warning is printed.
 //=========================================================
 
 namespace
@@ -95,6 +111,16 @@ const std::set<std::string> knownWrite = {"Displacements", "Velocities",
 // Non-convergence of the rotation iteration: retry the step with half
 // the time step, at most this many times, before stopping
 const int maxHalvings = 5;
+
+// One row of the output file: the state, F, M and the iterations
+void PrintOutputRow(std::ostream &out, const State &s, double dt, const Load &L, int iterations)
+{
+   s.PrintRow(out, dt);
+   const Vector M = L.TotalMoment(s.R);
+   for (int i = 0; i < L.F.size(); i++) { out<<" "<<L.F[i]; }
+   for (int i = 0; i < M.size(); i++)   { out<<" "<<M[i]; }
+   out<<" "<<iterations<<std::endl;     // flushed: up to date if the run stops
+}
 
 std::set<std::string> DataNames(const Json &coupling, const char *key,
                                 const std::vector<std::string> &defaults,
@@ -129,8 +155,8 @@ int run(int argc, char **argv)
    // Read input
    if (argc != 5)
    {
-      std::cout<<"Usage:\n";
-      std::cout<<"  precice_rbd rbFile preciceConfigFile participantName meshName\n";
+      std::cerr<<"Usage:\n";
+      std::cerr<<"  precice_rbd rbFile preciceConfigFile participantName meshName\n";
       return EXIT_FAILURE;
    }
 
@@ -143,13 +169,26 @@ int run(int argc, char **argv)
    const Json input = ReadJsonFile(rbFile);
    CheckKeys(input, {"rigid_body", "coupling", "ref_condition"}, rbFile);
    RigidBody rb(input.at("rigid_body"));
+   std::cout<<"precice_rbd: rigid body\n";
+   rb.Print(std::cout);
 
    const Json coupling = input.value("coupling", Json::object());
-   CheckKeys(coupling, {"center", "read", "write"}, "coupling");
+   CheckKeys(coupling, {"center", "read", "write", "output", "rotation_tolerance"}, "coupling");
    const auto readNames  = DataNames(coupling, "read",  {"Forces"},        knownRead);
    const auto writeNames = DataNames(coupling, "write", {"Displacements"}, knownWrite);
    auto reads  = [&](const char *name) { return readNames.count(name)  > 0; };
    auto writes = [&](const char *name) { return writeNames.count(name) > 0; };
+
+   std::string outputFile = "rbd_output.txt";
+   ReadOptional(coupling, "output", outputFile, "coupling");
+   if (outputFile.empty()) { Error("coupling/output should be a file name"); }
+
+   double rotationTolerance = 1e-10;
+   ReadOptional(coupling, "rotation_tolerance", rotationTolerance, "coupling");
+   if (!(std::isfinite(rotationTolerance) && rotationTolerance > 0))
+   {
+      Error("coupling/rotation_tolerance should be positive");
+   }
 
    // Configure precice
    precice::Participant participant(participantName, configFile, 0, 1);
@@ -183,15 +222,19 @@ int run(int argc, char **argv)
 
    Vector center = Vector::Zero(dim);
    ReadOptional(coupling, "center", center, "coupling");
-   if (center.size() != dim) { Error("coupling/center should have dim components"); }
+   if (center.size() != dim)
+   {
+      Error("coupling/center should have " + std::to_string(dim) + " components");
+   }
+   if (!center.allFinite()) { Error("coupling/center is not finite"); }
 
-   // Direct access to the complete received mesh:
-   // bounding box [x_min, x_max, y_min, y_max (, z_min, z_max)]
+   // Direct access to the complete received mesh: a bounding box
+   // [x_min, x_max, y_min, y_max (, z_min, z_max)] that contains everything
    std::vector<double> boundingBox(2*dim);
    for (int i = 0; i < dim; i++)
    {
-      boundingBox[2*i]   = -9999999.0;
-      boundingBox[2*i+1] =  9999999.0;
+      boundingBox[2*i]   = std::numeric_limits<double>::lowest();
+      boundingBox[2*i+1] = std::numeric_limits<double>::max();
    }
    participant.setMeshAccessRegion(meshName, boundingBox);
 
@@ -217,8 +260,7 @@ int run(int argc, char **argv)
       if (reads("Forces"))
       {
          participant.readData(meshName, "Forces", vertexIDs, t_rel, ToSpan(forces));
-         L.F = forces.colwise().sum().transpose();
-         L.B = forces.transpose()*X0;           // sum_i f_i X_i^T
+         L = Load::FromPointForces(forces, X0);
       }
       if (reads("Moments"))
       {
@@ -227,6 +269,15 @@ int run(int argc, char **argv)
       }
       return L;
    };
+
+   // Output file: header and the initial state
+   std::ofstream output(outputFile);
+   if (!output) { Error("cannot open coupling/output file " + outputFile); }
+   int column = rb.GetOldState().PrintHeader(output);
+   for (int i = 0; i < dim; i++)  { output<<column++<<":F_"<<i<<" "; }
+   for (int i = 0; i < rdim; i++) { output<<column++<<":M_"<<i<<" "; }
+   output<<column<<":iterations"<<std::endl;
+   PrintOutputRow(output, rb.GetOldState(), 0.0, readLoad(0.0), 0);
 
    // Main timestepping/iteration loop
    while (participant.isCouplingOngoing())
@@ -240,9 +291,12 @@ int run(int argc, char **argv)
       // Loads at the start and the end of the time step. If the rotation
       // iteration does not converge, halve the step (preCICE subcycles).
       const Load L0 = readLoad(0.0);
+      Load L1;
+      IterationInfo info;
       for (int halvings = 0; ; halvings++)
       {
-         const StepInfo info = rb.ComputeMotion(dt, L0, readLoad(dt));
+         L1 = readLoad(dt);
+         info = rb.ComputeMotion(dt, L0, L1);
          if (info.converged) { break; }
 
          if (halvings == maxHalvings)
@@ -293,10 +347,27 @@ int run(int argc, char **argv)
       }
       else
       {
-         rb.EndTimeStep();
+         rb.AcceptTimeStep();
+
+         // R stays a rotation up to round-off; remove larger deviations
+         const double error = rb.GetOldState().RotationError();
+         if (error > rotationTolerance)
+         {
+            std::cout<<"precice_rbd: warning: |R R^T - 1| = "<<error<<" at t = "
+                     <<rb.GetOldState().t<<" exceeds coupling/rotation_tolerance = "
+                     <<rotationTolerance<<": R replaced by the nearest rotation"<<std::endl;
+            rb.Reorthogonalize();
+         }
+         PrintOutputRow(output, rb.GetOldState(), dt, L1, info.iterations);
       }
    }
    participant.finalize();
+
+   // Final state, usable as initial_condition for a restart
+   const std::string finalFile = std::filesystem::path(outputFile).replace_extension(".json").string();
+   std::ofstream final(finalFile);
+   if (!final) { Error("cannot open " + finalFile); }
+   rb.GetOldState().PrintJson(final);
 
    return EXIT_SUCCESS;
 }

@@ -48,7 +48,8 @@ Time integration from `t` to `t + dt`:
   `R_new = (1 - dt/2 Q)^-1 (1 + dt/2 Q) R_old` with
   `Q = Skew((w_old + w_new)/2)`, which keeps `R` exactly orthogonal. Because
   `I`, `C`, `K` and the moment of the forces depend on the new `R`, each step
-  is a fixed-point iteration on `R`.
+  is a fixed-point iteration on `R`. Without moments and damping, the angular
+  momentum `I w` is conserved to round-off.
 - Loads are averaged over the time step (trapezoidal rule). The moment of a
   force acting at a point of the body is evaluated in the rotated
   configuration.
@@ -56,9 +57,28 @@ Time integration from `t` to `t + dt`:
   `dt` and `max_rotation_per_step` (see Input).
 
 Assumptions: the body is rigid; `x`, `v` and the moments refer to the center
-of mass; springs and dampers are linear. A rotational spring acts on the
-rotation vector, which is the usual (small-angle) model; it jumps when the body
-passes half a turn.
+of mass; springs and dampers are linear. A force keeps its direction in world
+axes during a time step, while its point of application turns with the body.
+
+Limitations of the rotational spring and the rotation iteration:
+
+- **Large rotations.** A rotational spring gives the moment `-K rv`, with `rv`
+  the rotation vector. This is the usual model, exact for small rotations, and
+  for any rotation when the stiffness is the same about all axes (`K = k 1`).
+  For large rotations with different stiffness about different axes, `-K rv`
+  is not exactly the derivative of the spring energy `1/2 rv^T K rv`, so the
+  spring then does not exactly conserve energy.
+- **Half a turn.** The rotation vector jumps when the body passes half a turn
+  (angle in [0, pi] in 3D, (-pi, pi] in 2D). A spring then pulls the body back
+  the shortest way, so its moment changes direction suddenly at +-180
+  degrees; near that point the rotation iteration may need smaller time
+  steps.
+- **Convergence of the iteration.** Each step solves for the new `R` by
+  fixed-point iteration. It converges when the step is small compared to the
+  rotation and the spring, roughly `dt |w| < 1` and `dt^2 K/I < 1`.
+  `max_rotation_per_step` takes care of the first; for the second, a very
+  stiff rotational spring can still make the adapter halve the time step
+  (see Running the adapter).
 
 ## Requirements
 
@@ -115,7 +135,7 @@ It prints one line (or a table of differences on failure); `-v` prints the
 state after every step. Without a `ref_condition` in the file, it prints the
 final state in json, to be stored as reference. The history is written to
 `output.txt`, one row per step, with the columns named in its first line:
-`t dt x_i v_i angle_i R_ij w_i`.
+`t dt x_i v_i angle_rad_i R_ij w_i` (angles in radians, see Conventions).
 
 ## Input
 
@@ -194,11 +214,13 @@ Keys renamed in this version (`radians` -> `angles_rad`, `theta_max` ->
   y axis, then roll about the new x axis. With North-East-Down axes this gives
   the usual signs: positive roll = starboard down, positive pitch = bow up,
   positive yaw = bow to starboard. (With z up, positive pitch is bow down.)
-  The output angles use the same convention, with pitch in [-90, 90] degrees;
-  they are derived from `R` and are output only.
+  The output angles (`angles_rad`, `angle_rad_i`) use the same convention, in
+  radians, with pitch in [-pi/2, pi/2]; they are derived from `R` and are
+  output only.
 - **Rotation vector** (the springs `Kr`, `Kr_body`, and the coupling data
   `Rotations`): the axis times the angle of the rotation from the reference
-  configuration. It has no order convention.
+  configuration. It has no order convention. Its angle is in [0, pi] (3D) or
+  (-pi, pi] (2D), so it jumps when the body passes half a turn.
 
 ## Running the adapter
 
@@ -215,9 +237,19 @@ Next to the `"rigid_body"` block, `rbFile` can contain an optional
 "coupling": {
    "center": [0, 0, 0],
    "read":   ["Forces", "Moments"],
-   "write":  ["Displacements", "Velocities", "Rotations", "AngularVelocities"]
+   "write":  ["Displacements", "Velocities", "Rotations", "AngularVelocities"],
+   "output": "rbd_output.txt",
+   "rotation_tolerance": 1e-10
 }
 ```
+
+| Key                  | Default            | Meaning                                                    |
+|----------------------|--------------------|------------------------------------------------------------|
+| `center`             | origin             | center of mass in the reference configuration (see below)  |
+| `read`               | `["Forces"]`       | data read from preCICE                                     |
+| `write`              | `["Displacements"]`| data written to preCICE                                    |
+| `output`             | `rbd_output.txt`   | output file with the motion of the body (see below)        |
+| `rotation_tolerance` | `1e-10`            | largest allowed deviation of `R` from a rotation (see below) |
 
 | Data                | Direction | Type (2D / 3D)  | Meaning (per vertex)                     |
 |---------------------|-----------|-----------------|------------------------------------------|
@@ -225,18 +257,41 @@ Next to the `"rigid_body"` block, `rbFile` can contain an optional
 | `Moments`           | read      | scalar / vector | nodal moment, summed                     |
 | `Displacements`     | write     | vector / vector | rigid body displacement of the vertex    |
 | `Velocities`        | write     | vector / vector | rigid body velocity of the vertex        |
-| `Rotations`         | write     | scalar / vector | rotation vector of the body              |
+| `Rotations`         | write     | scalar / vector | rotation vector of the body (jumps at half a turn, see Conventions) |
 | `AngularVelocities` | write     | scalar / vector | angular velocity of the body             |
 
 - `center` is the **center of mass** in the reference configuration (default:
   the origin). The equations of motion hold about this point and `x` is its
   displacement, so another point (e.g. a hinge) gives wrong dynamics.
+- The mesh coordinates, as the flow solver defines them, are taken as the
+  **reference configuration** (`R = 1`, `x = 0`), also when
+  `initial_condition` starts the body rotated or displaced. The displacement
+  written for a vertex at `X` (relative to `center`) is `R X - X + x`.
 - By default the adapter reads `Forces` and writes `Displacements`. All listed
   data must be configured on the mesh in the preCICE configuration.
 - Implicit coupling and subcycling are supported. The loads are read at the
   start and the end of each time step.
 - If a time step does not converge, it is retried with half the time step (up
   to 5 times); if that fails too, the adapter stops with an error message.
+- After each accepted step, the adapter checks that `R` is still a rotation.
+  If `|R R^T - 1|` exceeds `rotation_tolerance`, it replaces `R` by the
+  nearest rotation and prints a warning. Normally `R` stays a rotation up to
+  round-off, far below the default tolerance.
+- **Output:** at start-up the adapter prints the rigid body properties. The
+  file `output` gets one row per accepted time step (also subcycled and halved
+  steps, never rejected coupling iterations), with the columns of `test_rbd`'s
+  `output.txt`, followed by the force `F_i` and the moment `M_i` at the end of
+  the step (world axes) and the number of rotation iterations. The file is
+  flushed after every row. At the end, the final state is written as json to
+  the same name with extension `.json` (e.g. `rbd_output.json`); it can be
+  used as `initial_condition` to restart a run.
+- **Implicit coupling with a real flow solver** usually needs acceleration in
+  the preCICE configuration (e.g. `<acceleration:IQN-ILS>`), especially for a
+  light body (large added mass). The example in `examples/coupling` has none:
+  it is fine for its dummy fluid only. Note that reaching `max-iterations`
+  is not an error in preCICE: it moves on to the next time window with a
+  warning in its log. The adapter cannot detect this, and its output file
+  only shows accepted steps.
 
 **Parallel runs:** the adapter is serial (one process). It can be coupled to a
 parallel flow solver: preCICE handles the communication with all of its

@@ -219,7 +219,8 @@ int main()
 
    // File level and "coupling" block, as checked by the programs
    const std::vector<std::string> top = {"rigid_body", "coupling", "ref_condition"};
-   const std::vector<std::string> coupling = {"center", "read", "write"};
+   const std::vector<std::string> coupling = {"center", "read", "write", "output",
+                                              "rotation_tolerance"};
    ExpectOK("file: rigid_body, coupling, ref_condition", [&]
    {
       CheckKeys(Json::parse(R"({"rigid_body": {}, "coupling": {}, "ref_condition": {}})"),
@@ -233,6 +234,15 @@ int main()
    {
       CheckKeys(Json::parse(R"({"centre": [0, 0, 0]})"), coupling, "coupling");
    }, {"\"centre\"", "\"coupling\"", "did you mean \"center\""});
+   ExpectOK("coupling: output, rotation_tolerance", [&]
+   {
+      CheckKeys(Json::parse(R"({"output": "body.txt", "rotation_tolerance": 1e-8})"),
+                coupling, "coupling");
+   });
+   ExpectError("coupling: rotation_tol", [&]
+   {
+      CheckKeys(Json::parse(R"({"rotation_tol": 1e-8})"), coupling, "coupling");
+   }, {"unknown key \"rotation_tol\"", "rotation_tolerance"});
 
    // Invalid values in "rigid_body"
    struct Case { std::string name; Json body; std::string part; };
