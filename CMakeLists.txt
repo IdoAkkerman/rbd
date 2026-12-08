@@ -48,7 +48,7 @@ endif ()
 # Add Eigen (header only; also a build requirement of preCICE itself)
 #   apt install libeigen3-dev
 #-------------------------------------------------------------------------------
-find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+find_package(Eigen3 REQUIRED NO_MODULE)
 message(STATUS "Found Eigen3 config in: ${Eigen3_DIR} (version ${Eigen3_VERSION})")
 
 #-------------------------------------------------------------------------------
